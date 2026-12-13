@@ -20,10 +20,19 @@ The `joseph-trading-gw-bar` workspace plugin supplies `gw-bar` for bar-based exe
 timing fills at the decision bar's close (look-ahead-sensitive); `next_open` holds an order until
 the next eligible bar, including across a session boundary. Bars and window end are construction
 inputs via an owner-controlled feed: the owner pushes the bars of one moment together and polls
-after them; orders still held at the window end are cancelled with `window end`.
+after them; orders still held at the window end are cancelled with `window end`. Once window end
+has been processed, later submissions are cancelled with `window end` without execution.
 An order may name the orders that must fill first; it is placed only once they have filled at or
 before its own bar, and until then it is not placed and holds no share of the bar's participation
-budget.
+budget. With the newer execution DTO, `bar_class="daily"` enables `next_close` on a later
+trading day; other bar classes reject that timing. Cash-budget buys use a single fill at the
+maximum affordable quantity in 1e-12 steps, including fees rounded half-up to cents; they cancel
+if participation cannot accommodate the full quantity. A daily `next_close` buy may instead name
+one full exact-quantity sell as its funding source; both decision bars and a jointly tradable later
+close are required. The sell executes first, and its net proceeds fund one buy fill. A failed buy
+after the sell is reported to the order owner, who retains responsibility for cash accounting.
+Duplicate funding claims, split sources, partial sells and synthetic amount fills are unsupported.
+The locked API version does not yet expose these shapes.
 
 `gw-bar` requires a `cost_inputs` object with `cost(symbol, trading_day, at)` and a
 `receipt` containing a `joseph_api.RevisionRecord`. The caller can associate that receipt with
