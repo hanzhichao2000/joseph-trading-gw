@@ -14,7 +14,7 @@ for report in session.reports():
 ```
 
 The caller supplies the gateway name, construction inputs, command and report handler. The public
-contract is `contracts/trading-gateway-protocol.md` in `joseph-docs-public`.
+contract is `contracts/trading-gateway-protocol.md` in the public documentation repository.
 
 The `joseph-trading-gw-bar` workspace plugin supplies `gw-bar` for bar-based execution. Its `same_close`
 timing fills at the decision bar's close (look-ahead-sensitive); `next_open` holds an order until

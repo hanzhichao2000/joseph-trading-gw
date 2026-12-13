@@ -53,10 +53,10 @@ breaking change or large rewrite. Never push a version bump to main directly.
 ## Public contributions
 
 - Use `codex/<topic>-<issue number>` for the branch. Public PRs require approval from a project lead.
-- In `joseph-docs-public` only, add new public-layer Markdown files to `public-layer.allow` in the
-  same PR and keep each file at or below 200 lines.
+- In the public documentation repository only, add new public-layer Markdown files to
+  `public-layer.allow` in the same PR and keep each file at or below 200 lines.
 - Scan public changes for vendor names, private paths and URLs, credentials and proprietary
   strategy identifiers. Keep internal roadmap details and evidence out of public files and PR text.
 - Record verification commands, results, exact repository SHAs and CI run links in the owning
   issue. Include pinned revision IDs where relevant. Keep raw logs and generated reports out of
-  this repository. Follow the public evidence and claims contract in `joseph-docs-public`.
+  this repository. Follow the public evidence and claims contract in the public documentation repository.
