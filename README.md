@@ -58,3 +58,12 @@ is absent, the bar time is used. Every synthetic fill reports its actual volume-
 average price deviation and any unmet constraints as a review warning. `fee_decimals` and
 `fee_rounding` configure per-fill rounding (default two decimals, half up). Synthetic
 relaxation is an approximation, not a guarantee of venue execution.
+
+For offline daily cash-instrument quotes, the bar plugin also provides
+`joseph_trading_gw_bar.cash.CashBarGateway` and its `CASH_GATEWAYS` registry. Construct it with
+`fill_timing="next_close"` (the only supported timing), `commission_bp=5`, and `slippage_bp=0`;
+rates are nonnegative numeric basis points, and slippage must be below 10,000. Call `quote` with a
+symbol, a previous day, a later execution day, a positive finite `Decimal` close, and a signed integer
+quantity. It returns signed notional and nonnegative commission as unrounded `Decimal` values, with
+adverse slippage applied to the close. The caller checks trading-calendar adjacency and owns sizing,
+market data, and accounting. This interface is independent of `gw-bar` session discovery.
