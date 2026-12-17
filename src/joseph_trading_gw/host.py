@@ -15,8 +15,8 @@ class GatewayError(Exception):
 GatewayFactory = Callable[..., GatewayPlugin]
 
 
-def discover_gateways() -> dict[str, GatewayFactory]:
-    entries = list(entry_points(group=GATEWAY_ENTRY_POINT_GROUP))
+def _discover(group: str) -> dict[str, Callable[..., Any]]:
+    entries = list(entry_points(group=group))
     names = [entry.name for entry in entries]
     if len(names) != len(set(names)):
         raise GatewayError("duplicate gateway entry point names: " + ", ".join(sorted(names)))
@@ -25,8 +25,30 @@ def discover_gateways() -> dict[str, GatewayFactory]:
         factory = entry.load()
         if not callable(factory):
             raise GatewayError(f"gateway entry point {entry.name!r} is not callable")
-        factories[entry.name] = cast(GatewayFactory, factory)
+        factories[entry.name] = factory
     return factories
+
+
+def discover_gateways() -> dict[str, GatewayFactory]:
+    return _discover(GATEWAY_ENTRY_POINT_GROUP)
+
+
+def discover_cash_gateways() -> dict[str, Callable[..., Any]]:
+    """Discover stateless quote factories separately from order sessions."""
+    return _discover("joseph_trading_gw.cash_gateways")
+
+
+def validate_gateway_params(name: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Resolve a public settings snapshot without opening a feed or an order session."""
+    factory = discover_gateways().get(name)
+    if factory is None:
+        raise GatewayError(f"unknown gateway {name!r}")
+    validate = getattr(factory, "validate_params", None)
+    if validate is None:
+        if params:
+            raise GatewayError("unsupported gateway parameters")
+        return {}
+    return cast(dict[str, Any], validate(params))
 
 
 def open_session(name: str, **inputs: Any) -> GatewaySession:
@@ -59,6 +81,10 @@ class _Session:
         if order_id not in self._orders:
             raise GatewayError(f"unknown order {order_id!r}")
         self._plugin.cancel(order_id)
+
+    def estimate_execution_price(self, *, side: str, price: float) -> float:
+        estimator = getattr(self._plugin, "estimate_execution_price", None)
+        return price if estimator is None else float(estimator(side=side, price=price))
 
     def estimate_opening_fee(
         self, *, symbol: str, trading_day: date, at: datetime, price: float, quantity: float

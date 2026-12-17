@@ -9,9 +9,11 @@ README.md
 keywords/public-boundary.txt
 plugins/bar/pyproject.toml
 plugins/bar/src/joseph_trading_gw_bar/__init__.py
+plugins/bar/src/joseph_trading_gw_bar/cash.py
 plugins/bar/src/joseph_trading_gw_bar/fill_synthesis.py
 plugins/bar/src/joseph_trading_gw_bar/py.typed
 plugins/bar/tests/__init__.py
+plugins/bar/tests/test_cash.py
 plugins/bar/tests/test_cost_time.py
 plugins/bar/tests/test_cut.py
 plugins/bar/tests/test_daily_close.py

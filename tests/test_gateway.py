@@ -78,6 +78,14 @@ def test_exports():
     assert all(hasattr(joseph_trading_gw, name) for name in joseph_trading_gw.__all__)
 
 
+def test_unconfigured_factory_has_no_parameters(setup):
+    assert joseph_trading_gw.validate_gateway_params("fake", {}) == {}
+    with pytest.raises(GatewayError, match="unsupported"):
+        joseph_trading_gw.validate_gateway_params("fake", {"setting": 1})
+    with pytest.raises(GatewayError, match="unknown gateway"):
+        joseph_trading_gw.validate_gateway_params("missing", {})
+
+
 def test_discovery_and_dispatch(setup):
     plugin, session = setup
     assert isinstance(plugin, GatewayPlugin)

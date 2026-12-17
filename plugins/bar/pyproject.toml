@@ -11,6 +11,9 @@ dependencies = ["joseph-trading-gw", "joseph-api @ git+https://github.com/hanzhi
 [project.entry-points."joseph_trading_gw.gateways"]
 gw-bar = "joseph_trading_gw_bar:BarGateway"
 
+[project.entry-points."joseph_trading_gw.cash_gateways"]
+CashBarGateway = "joseph_trading_gw_bar.cash:CashBarGateway"
+
 [tool.uv.sources]
 joseph-trading-gw = { workspace = true }
 

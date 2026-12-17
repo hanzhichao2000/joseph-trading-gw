@@ -8,6 +8,77 @@ from .test_fill_synthesis import run
 from .test_placement import command
 
 
+@pytest.mark.parametrize(
+    ("options", "fee", "price"),
+    [
+        ({}, 6.10, 105.0),
+        ({"commission_bp": 0}, 0, 105.0),
+        ({"commission_bp": 20, "slippage_bp": 100}, 4.24, 106.05),
+    ],
+)
+def test_fee_policy_and_fill_agree(options, fee, price):
+    from joseph_trading_gw import open_session, validate_gateway_params
+
+    from .test_placement import Bar, Feed
+
+    effective = validate_gateway_params("gw-bar", options)
+    assert effective["commission_bp"] == options.get("commission_bp")
+    assert effective["commission_source"] == (
+        "params" if "commission_bp" in options else "execution-costs"
+    )
+    assert effective["slippage_bp"] == options.get("slippage_bp", 0)
+    feed = Feed()
+    session = open_session("gw-bar", feed=feed, cost_inputs=Costs(), **options)
+    bar = Bar()
+    assert session.estimate_execution_price(side="BUY", price=bar.close) == pytest.approx(price)
+    assert session.estimate_execution_price(side="SELL", price=bar.close) == pytest.approx(
+        2 * bar.close - price
+    )
+    feed.push(bar)
+    assert list(session.reports()) == []
+    assert (
+        session.estimate_opening_fee(
+            symbol=bar.symbol,
+            trading_day=bar.trading_date,
+            at=bar.timestamp,
+            price=price,
+            quantity=2,
+        )
+        == fee
+    )
+    assert list(session.reports()) == []
+    session.submit(command(timing="same_close", quantity=2))
+    fills = [r for r in session.reports() if r.kind == "fill"]
+    assert len(fills) == 1
+    assert fills[0].price == pytest.approx(price)
+    assert fills[0].fee == fee
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"commission_bp": True},
+        {"commission_bp": None},
+        {"commission_bp": 10000},
+        {"slippage_bp": float("nan")},
+        {"slippage_bp": -1},
+        {"slippage_bp": "0"},
+        {"participation": 1.1},
+        {"participation": False},
+        {"participation": None},
+        {"feed": "hidden"},
+        {"cost_inputs": {}},
+        {"unknown": "hidden"},
+    ],
+)
+def test_invalid_gateway_configuration_rejected_before_data_access(bad):
+    from joseph_trading_gw import validate_gateway_params
+
+    with pytest.raises((TypeError, ValueError)) as exc:
+        validate_gateway_params("gw-bar", bad)
+    assert "hidden" not in str(exc.value)
+
+
 @dataclass(frozen=True)
 class Record:
     symbol: str
@@ -25,6 +96,93 @@ class Record:
 class Costs:
     def cost(self, symbol, trading_day, at):
         return Record(symbol, trading_day, at)
+
+
+@pytest.mark.parametrize(
+    ("settings", "fees"),
+    [({}, [2.50, 3.10]), ({"commission_bp": 0}, [0, 0]), ({"commission_bp": 20}, [2.0, 2.2])],
+)
+def test_roll_closes_and_opens_are_charged_once_each(settings, fees):
+    from joseph_trading_gw import open_session
+
+    from .test_placement import Bar, Feed
+
+    class Schedule:
+        def cost(self, symbol, trading_day, at):
+            return Record(symbol, trading_day, at, close_rate=0.0005)
+
+    feed = Feed()
+    session = open_session("gw-bar", feed=feed, cost_inputs=Schedule(), **settings)
+    feed.push(Bar(symbol="FRONT", close=100))
+    feed.push(Bar(symbol="NEXT", close=110))
+    assert list(session.reports()) == []
+    session.submit(
+        command(
+            "exit", symbol="FRONT", timing="same_close", quantity=1, side="SELL", offset="CLOSE"
+        )
+    )
+    session.submit(
+        command("entry", symbol="NEXT", timing="same_close", quantity=1, after=("exit",))
+    )
+    fills = [r for r in session.reports() if r.kind == "fill"]
+    assert [r.order_id for r in fills] == ["exit", "entry"]
+    assert [r.fee for r in fills] == fees
+    assert list(session.reports()) == []
+
+
+def test_explicit_zero_still_requires_eligible_cost_record():
+    from joseph_trading_gw import open_session
+
+    from .test_placement import Bar, Feed
+
+    class Missing:
+        def cost(self, symbol, trading_day, at):
+            return None
+
+    feed = Feed()
+    session = open_session("gw-bar", feed=feed, cost_inputs=Missing(), commission_bp=0)
+    feed.push(Bar())
+    assert list(session.reports()) == []
+    session.submit(command(timing="same_close", quantity=1))
+    with pytest.raises(ValueError, match="missing or mismatched cost"):
+        list(session.reports())
+
+
+def test_conflicting_slippage_units_rejected():
+    from joseph_trading_gw import open_session
+
+    from .test_placement import Feed
+
+    with pytest.raises(ValueError, match="one slippage unit"):
+        open_session("gw-bar", feed=Feed(), cost_inputs=Costs(), slippage=0, slippage_bp=0)
+
+
+def test_estimate_observes_synthetic_fee_precision():
+    from joseph_trading_gw import open_session
+
+    from .test_placement import Bar, Feed
+
+    feed = Feed()
+    session = open_session(
+        "gw-bar",
+        feed=feed,
+        cost_inputs=Costs(),
+        commission_bp=1,
+        synthesis=FillSynthesisConfig(fee_decimals=3),
+    )
+    bar = Bar()
+    feed.push(bar)
+    assert list(session.reports()) == []
+    estimate = session.estimate_opening_fee(
+        symbol=bar.symbol,
+        trading_day=bar.trading_date,
+        at=bar.timestamp,
+        price=bar.close,
+        quantity=1,
+    )
+    session.submit(command(timing="same_close", quantity=1))
+    (fill,) = [r for r in session.reports() if r.kind == "fill"]
+    assert fill.fee == 0.105 == estimate
 
 
 def test_combined_rate_and_fixed_cost():

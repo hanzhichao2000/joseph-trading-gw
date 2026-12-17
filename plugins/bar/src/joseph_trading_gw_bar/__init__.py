@@ -9,6 +9,7 @@ from typing import Any, Protocol, runtime_checkable
 from joseph_api import RevisionRecord
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
+from .cash import _rate
 from .fill_synthesis import FillSynthesisConfig
 
 
@@ -76,12 +77,34 @@ class CostInputs(Protocol):
 class BarGateway:
     """The bar gateway processes pushed bars and closes held orders when the feed ends."""
 
+    @staticmethod
+    def validate_params(params: dict[str, Any]) -> dict[str, Any]:
+        """Validate public settings before market data access, excluding runtime inputs."""
+        if params.keys() - {"commission_bp", "slippage_bp", "participation"}:
+            raise ValueError("unsupported bar gateway parameter")
+        commission = _rate(params["commission_bp"]) if "commission_bp" in params else None
+        slip = _rate(params.get("slippage_bp", 0))
+        cap = params.get("participation")
+        if "participation" in params and (
+            isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 <= cap <= 1
+        ):
+            raise ValueError("participation must be numeric and in [0, 1]")
+        return {
+            "commission_source": "execution-costs" if commission is None else "params",
+            "commission_bp": None if commission is None else float(commission),
+            "slippage_source": "params" if "slippage_bp" in params else "default",
+            "slippage_bp": float(slip),
+            "participation": cap,
+        }
+
     def __init__(
         self,
         feed: BarFeed,
         *,
         gateway_id: str = "gw-bar",
-        slippage: float = 0.0,
+        slippage: float | None = None,
+        slippage_bp: float | None = None,
+        commission_bp: float | None = None,
         participation: float | None = None,
         synthesis: FillSynthesisConfig | None = None,
         cost_inputs: CostInputs | None = None,
@@ -95,7 +118,24 @@ class BarGateway:
         self.gateway_id = gateway_id
         self._feed = feed
         self._window_ended = False
-        self._slippage = slippage
+        if slippage is not None and slippage_bp is not None:
+            raise ValueError("use only one slippage unit")
+        if slippage is not None and (
+            isinstance(slippage, bool)
+            or not isinstance(slippage, (int, float))
+            or not 0 <= slippage < 1
+        ):
+            raise ValueError("slippage must be numeric and in [0, 1)")
+        params = {
+            "commission_bp": commission_bp,
+            "slippage_bp": slippage_bp,
+            "participation": participation,
+        }
+        self.validate_params({k: v for k, v in params.items() if v is not None})
+        self._slippage = slippage if slippage is not None else float(slippage_bp or 0.0) / 10000
+        self._commission_rate = (
+            None if commission_bp is None else _rate(commission_bp) / Decimal(10000)
+        )
         self._participation = participation
         self._queued: list[OrderCommand] = []
         self._held: list[OrderCommand] = []
@@ -163,6 +203,12 @@ class BarGateway:
             for order_id in command.after
         )
 
+    def estimate_execution_price(self, *, side: str, price: float) -> float:
+        """Apply adverse slippage to a raw mark, before matching limits and availability."""
+        if side not in ("BUY", "SELL"):
+            raise ValueError("invalid side")
+        return price * (1 + self._slippage if side == "BUY" else 1 - self._slippage)
+
     def _match(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
         if command.quantity is None:
             yield from self._match_cash_budget(command, bar)
@@ -176,8 +222,7 @@ class BarGateway:
             yield self._cancel(command, clock, "dependency unfilled")
             return
         price = float(bar.close if command.timing in ("same_close", "next_close") else bar.open)
-        if self._slippage > 0:
-            price *= 1 + self._slippage if command.side == "BUY" else 1 - self._slippage
+        price = self.estimate_execution_price(side=command.side, price=price)
         unmarketable = (
             command.type == "LIMIT"
             and command.price is not None
@@ -231,8 +276,7 @@ class BarGateway:
             yield self._cancel(command, bar.timestamp, "dependency unfilled")
             return
         price = float(bar.close if command.timing in ("same_close", "next_close") else bar.open)
-        if self._slippage > 0:
-            price *= 1 + self._slippage
+        price = self.estimate_execution_price(side="BUY", price=price)
         if (
             not math.isfinite(price)
             or price <= 0
@@ -312,7 +356,7 @@ class BarGateway:
                 cost.multiplier,
                 price,
                 quantity,
-                FillSynthesisConfig(),
+                self._synthesis or FillSynthesisConfig(),
             )
         )
 
@@ -328,6 +372,10 @@ class BarGateway:
         values = [Decimal(str(value)) for value in (rate, fixed, multiplier)]
         if any(not value.is_finite() or value < 0 for value in values) or values[2] == 0:
             raise ValueError("invalid cost input")
+        # An explicit all-in rate replaces both historical fee components on every leg.
+        # Keep the contract multiplier and the admitted record's eligibility checks.
+        if self._commission_rate is not None:
+            values[0], values[1] = self._commission_rate, Decimal(0)
         raw = Decimal(str(quantity)) * (Decimal(str(price)) * values[2] * values[0] + values[1])
         return raw.quantize(Decimal(1).scaleb(-config.fee_decimals), rounding=config.fee_rounding)
 
@@ -369,9 +417,7 @@ class BarGateway:
         reference = bar.close if command.timing in ("same_close", "next_close") else bar.open
         if not math.isfinite(reference) or reference <= 0:
             raise ValueError("invalid reference price")
-        target = reference
-        if self._slippage > 0:
-            target *= 1 + self._slippage if command.side == "BUY" else 1 - self._slippage
+        target = self.estimate_execution_price(side=command.side, price=reference)
         budgeted_quantity = min(command.quantity, self._budgets[bar.symbol])
         if budgeted_quantity <= 0:
             yield self._cancel(command, bar.timestamp, "participation")
