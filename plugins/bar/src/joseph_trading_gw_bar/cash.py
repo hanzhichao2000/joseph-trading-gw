@@ -1,18 +1,20 @@
 """Stateless daily close quotes for cash instruments."""
 
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, localcontext
+from enum import Enum
+
+
+class _Default(Enum):
+    RATE = "default"
 
 
 def _rate(value: float | Decimal) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise TypeError("rate must be numeric")
-    try:
-        result = Decimal(str(value))
-    except InvalidOperation as exc:
-        raise ValueError("invalid rate") from exc
-    if not result.is_finite() or result < 0:
-        raise ValueError("rate must be finite and nonnegative")
+    result = Decimal(str(value))
+    if not result.is_finite() or not 0 <= result < 10000:
+        raise ValueError("rate must be finite and in [0, 10000) basis points")
     return result
 
 
@@ -23,15 +25,20 @@ class CashBarGateway:
         self,
         *,
         fill_timing: str = "next_close",
-        commission_bp: float | Decimal = 5,
-        slippage_bp: float | Decimal = 0,
+        commission_bp: float | Decimal | _Default = _Default.RATE,
+        slippage_bp: float | Decimal | _Default = _Default.RATE,
     ) -> None:
         if fill_timing != "next_close":
             raise ValueError("unsupported fill timing")
-        self._commission = _rate(commission_bp)
-        self._slippage = _rate(slippage_bp)
-        if self._slippage >= 10000:
-            raise ValueError("slippage must be less than 10000 basis points")
+        self._commission = _rate(5 if commission_bp is _Default.RATE else commission_bp)
+        self._slippage = _rate(0 if slippage_bp is _Default.RATE else slippage_bp)
+        self.effective_params = {
+            "fill_timing": fill_timing,
+            "commission_bp": float(self._commission),
+            "slippage_bp": float(self._slippage),
+            "commission_source": "default" if commission_bp is _Default.RATE else "params",
+            "slippage_source": "default" if slippage_bp is _Default.RATE else "params",
+        }
 
     def quote(
         self, *, symbol: str, previous_day: date, day: date, close: Decimal, quantity: int

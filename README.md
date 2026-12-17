@@ -59,10 +59,41 @@ average price deviation and any unmet constraints as a review warning. `fee_deci
 `fee_rounding` configure per-fill rounding (default two decimals, half up). Synthetic
 relaxation is an approximation, not a guarantee of venue execution.
 
-For offline daily cash-instrument quotes, the bar plugin also provides
-`joseph_trading_gw_bar.cash.CashBarGateway` and its `CASH_GATEWAYS` registry. Construct it with
+### Pricing options
+
+Before opening a session, call `validate_gateway_params(name, params)` from
+`joseph_trading_gw`. It returns the selected factory's public settings for the run record.
+Keep the original parameters to open the session. A plugin without a
+`validate_params(params)` hook accepts an empty settings mapping only. Runtime objects such
+as the feed and admitted cost inputs are supplied separately.
+
+```python
+from joseph_trading_gw import open_session, validate_gateway_params
+
+params = {"commission_bp": 0, "slippage_bp": 2}
+effective = validate_gateway_params("gw-bar", params)
+session = open_session("gw-bar", feed=feed, cost_inputs=cost_inputs, **params)
+```
+
+The default commission source is `execution-costs`. Explicit `commission_bp` replaces
+both the variable and fixed charge on each opening and closing leg. Zero overrides the
+historical fee. All cases require an eligible cost record and its contract multiplier.
+`slippage_bp` defaults to zero and adjusts the execution price once. The Python constructor
+also accepts fractional `slippage` instead of `slippage_bp`. The optional `participation`
+fraction ranges from zero to one. The host session's optional
+`estimate_execution_price(side=..., price=...)` applies slippage to a raw mark. It falls
+back to the mark for plugins without a price estimator. Pass this adjusted estimate to
+`estimate_opening_fee`. Opening estimates use the supplied price and the same
+rate and precision as a single fill. Actual split fills can differ through per-fill rounding.
+Only the fee on a fill is a charge.
+
+### Cash quotes
+
+For offline daily cash-instrument quotes, call `joseph_trading_gw.discover_cash_gateways()`
+to find `CashBarGateway` through the separate `joseph_trading_gw.cash_gateways` group.
+Read the instance's `effective_params` to record pricing settings and sources. Defaults are
 `fill_timing="next_close"` (the only supported timing), `commission_bp=5`, and `slippage_bp=0`;
-rates are nonnegative numeric basis points, and slippage must be below 10,000. Call `quote` with a
+both rates are numeric basis points in [0, 10000). Call `quote` with a
 symbol, a previous day, a later execution day, a positive finite `Decimal` close, and a signed integer
 quantity. It returns signed notional and nonnegative commission as unrounded `Decimal` values, with
 adverse slippage applied to the close. The caller checks trading-calendar adjacency and owns sizing,

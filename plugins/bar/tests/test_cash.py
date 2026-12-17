@@ -14,6 +14,19 @@ ARGS = {
 
 
 def test_registry_and_default_buy():
+    from joseph_trading_gw import discover_cash_gateways
+
+    assert discover_cash_gateways()["CashBarGateway"] is CashBarGateway
+    assert CashBarGateway().effective_params == {
+        "fill_timing": "next_close",
+        "commission_bp": 5,
+        "slippage_bp": 0,
+        "commission_source": "default",
+        "slippage_source": "default",
+    }
+    free = CashBarGateway(commission_bp=0)
+    assert free.effective_params["commission_source"] == "params"
+    assert free.quote(**ARGS) == (Decimal("123.45"), Decimal(0))
     assert CASH_GATEWAYS == {"CashBarGateway": CashBarGateway}
     assert CashBarGateway().quote(**ARGS) == (Decimal("123.45"), Decimal("0.061725"))
 
@@ -40,6 +53,8 @@ def test_slippage_and_commission(quantity, expected):
         {"commission_bp": -1},
         {"commission_bp": float("nan")},
         {"commission_bp": "5"},
+        {"commission_bp": None},
+        {"commission_bp": 10000},
         {"slippage_bp": -1},
         {"slippage_bp": 10000},
         {"slippage_bp": float("inf")},
