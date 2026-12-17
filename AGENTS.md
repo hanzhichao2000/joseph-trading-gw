@@ -12,7 +12,7 @@ root with Python 3.11 or newer. The development checks match CI.
 ```sh
 mkdir -p "$HOME/.cache"
 check_dir=$(mktemp -d -p "$HOME/.cache")
-joseph-dev check-keywords keywords/public-boundary.txt .
+python3 -I .github/check_public.py
 uv lock --check
 UV_PROJECT_ENVIRONMENT="$check_dir/dev" uv sync --locked --all-packages --extra dev
 "$check_dir/dev/bin/pre-commit" run --all-files
@@ -29,9 +29,11 @@ uv pip install --python "$check_dir/clean/bin/python" "$check_dir"/wheels/*.whl
 rm -rf "$check_dir"
 ```
 
-The keyword check uses the installed `joseph-dev` and the publishable wordlist. It catches only
-listed literals; review for uncovered private material separately. Run it from a clean checkout:
-it reads paths from the Git index and content from the working tree.
+Run `pre-commit run --all-files` and `pre-commit run --hook-stage pre-push --all-files`
+as in CI. The public file check reads the Git index using Python 3 and Git. Update
+`.github/public-files.allow` with file additions and removals. Keep files within 3,000
+lines. Include the nonempty public wordlist. Review unpublished material separately.
+Keep internal roadmap and tracker details out of public documentation and examples.
 
 ## Dependencies and releases
 
