@@ -2,7 +2,8 @@
 
 A trading gateway host with no fill logic. The order owner calls a checked `GatewaySession`;
 the session dispatches to exactly one `GatewayPlugin`, discovered by entry point. Plugins carry
-orders and reports; the owner retains order state, positions, and accounting.
+orders and reports; the owner retains order state, positions, and accounting. A session requires
+the plugin gateway ID and every report gateway ID to match its registered entry-point name.
 
 ```python
 from joseph_trading_gw import open_session
@@ -16,7 +17,7 @@ for report in session.reports():
 The caller supplies the gateway name, construction inputs, command and report handler. The public
 contract is `contracts/trading-gateway-protocol.md` in the public documentation repository.
 
-The `joseph-trading-gw-bar` workspace plugin supplies `gw-bar` for bar-based execution. Its `same_close`
+The `joseph-trading-gw-bar` workspace plugin supplies `NaiveBarGateway` for bar-based execution. Its `same_close`
 timing fills at the decision bar's close (look-ahead-sensitive); `next_open` holds an order until
 the next eligible bar, including across a session boundary. Bars and window end are construction
 inputs via an owner-controlled feed: the owner pushes the bars of one moment together and polls
@@ -34,7 +35,7 @@ after the sell is reported to the order owner, who retains responsibility for ca
 Duplicate funding claims, split sources, partial sells and synthetic amount fills are unsupported.
 The locked API version does not yet expose these shapes.
 
-`gw-bar` requires a `cost_inputs` object with `cost(symbol, trading_day, at)` and a
+`NaiveBarGateway` requires a `cost_inputs` object with `cost(symbol, trading_day, at)` and a
 `receipt` containing a `joseph_api.RevisionRecord`. The caller can associate that receipt with
 its input identity; the gateway does not verify a revision or read its files. `at` is each fill's
 actual venue clock. The returned record has `symbol`, `trading_date`, `known_at`, `rate`,
@@ -71,8 +72,8 @@ as the feed and admitted cost inputs are supplied separately.
 from joseph_trading_gw import open_session, validate_gateway_params
 
 params = {"commission_bp": 0, "slippage_bp": 2}
-effective = validate_gateway_params("gw-bar", params)
-session = open_session("gw-bar", feed=feed, cost_inputs=cost_inputs, **params)
+effective = validate_gateway_params("NaiveBarGateway", params)
+session = open_session("NaiveBarGateway", feed=feed, cost_inputs=cost_inputs, **params)
 ```
 
 The default commission source is `execution-costs`. Explicit `commission_bp` replaces
@@ -97,4 +98,4 @@ both rates are numeric basis points in [0, 10000). Call `quote` with a
 symbol, a previous day, a later execution day, a positive finite `Decimal` close, and a signed integer
 quantity. It returns signed notional and nonnegative commission as unrounded `Decimal` values, with
 adverse slippage applied to the close. The caller checks trading-calendar adjacency and owns sizing,
-market data, and accounting. This interface is independent of `gw-bar` session discovery.
+market data, and accounting. This interface is independent of `NaiveBarGateway` session discovery.

@@ -58,12 +58,15 @@ def open_session(name: str, **inputs: Any) -> GatewaySession:
     plugin = factories[name](**inputs)
     if not isinstance(plugin, GatewayPlugin):
         raise GatewayError(f"gateway {name!r} does not implement GatewayPlugin")
-    return _Session(plugin)
+    if plugin.gateway_id != name:
+        raise GatewayError(f"gateway {name!r} returned plugin identity {plugin.gateway_id!r}")
+    return _Session(plugin, name)
 
 
 class _Session:
-    def __init__(self, plugin: GatewayPlugin) -> None:
+    def __init__(self, plugin: GatewayPlugin, gateway_id: str) -> None:
         self._plugin = plugin
+        self._gateway_id = gateway_id
         self._orders: set[str] = set()
         self._clocks: dict[str, datetime] = {}
 
@@ -103,7 +106,7 @@ class _Session:
                 raise GatewayError(
                     f"report {report.report_id!r} names unknown order {report.order_id!r}"
                 )
-            if report.gateway_id != self._plugin.gateway_id:
+            if report.gateway_id != self._gateway_id:
                 raise GatewayError(
                     f"report {report.report_id!r} has foreign gateway {report.gateway_id!r}"
                 )

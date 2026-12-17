@@ -210,3 +210,22 @@ def test_a_first_report_before_the_commands_clock_is_refused(setup):
     plugin.pending.append(early)
     with pytest.raises(GatewayError, match="backwards venue clock"):
         list(session.reports())
+
+
+def test_session_rejects_plugin_identity_different_from_registration(monkeypatch):
+    plugin = FakePlugin()
+    plugin.gateway_id = "other"
+    monkeypatch.setattr(
+        "joseph_trading_gw.host.discover_gateways", lambda: {"fake": lambda: plugin}
+    )
+    with pytest.raises(GatewayError, match="gateway.*fake.*other"):
+        open_session("fake")
+
+
+def test_reports_use_registered_identity_even_if_plugin_identity_changes(setup):
+    plugin, session = setup
+    session.submit(command())
+    plugin.gateway_id = "other"
+    plugin.pending.append(report(gateway_id="other"))
+    with pytest.raises(GatewayError, match="foreign gateway"):
+        list(session.reports())

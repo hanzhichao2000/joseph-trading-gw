@@ -25,6 +25,7 @@ plugins/bar/tests/test_guard.py
 plugins/bar/tests/test_order.py
 plugins/bar/tests/test_pair_safety.py
 plugins/bar/tests/test_placement.py
+plugins/bar/tests/test_registration.py
 plugins/bar/tests/test_review_regressions.py
 plugins/bar/tests/test_structured_costs.py
 plugins/bar/tests/test_synthesis_boundaries.py
