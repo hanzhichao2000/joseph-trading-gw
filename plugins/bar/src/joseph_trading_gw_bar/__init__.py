@@ -101,7 +101,7 @@ class BarGateway:
         self,
         feed: BarFeed,
         *,
-        gateway_id: str = "gw-bar",
+        gateway_id: str = "NaiveBarGateway",
         slippage: float | None = None,
         slippage_bp: float | None = None,
         commission_bp: float | None = None,

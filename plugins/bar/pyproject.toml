@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["joseph-trading-gw", "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@10596353c07b4ec1813d3d3f4fb40db817553645"]
 
 [project.entry-points."joseph_trading_gw.gateways"]
-gw-bar = "joseph_trading_gw_bar:BarGateway"
+NaiveBarGateway = "joseph_trading_gw_bar:BarGateway"
 
 [project.entry-points."joseph_trading_gw.cash_gateways"]
 CashBarGateway = "joseph_trading_gw_bar.cash:CashBarGateway"

@@ -21,14 +21,14 @@ def test_fee_policy_and_fill_agree(options, fee, price):
 
     from .test_placement import Bar, Feed
 
-    effective = validate_gateway_params("gw-bar", options)
+    effective = validate_gateway_params("NaiveBarGateway", options)
     assert effective["commission_bp"] == options.get("commission_bp")
     assert effective["commission_source"] == (
         "params" if "commission_bp" in options else "execution-costs"
     )
     assert effective["slippage_bp"] == options.get("slippage_bp", 0)
     feed = Feed()
-    session = open_session("gw-bar", feed=feed, cost_inputs=Costs(), **options)
+    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Costs(), **options)
     bar = Bar()
     assert session.estimate_execution_price(side="BUY", price=bar.close) == pytest.approx(price)
     assert session.estimate_execution_price(side="SELL", price=bar.close) == pytest.approx(
@@ -75,7 +75,7 @@ def test_invalid_gateway_configuration_rejected_before_data_access(bad):
     from joseph_trading_gw import validate_gateway_params
 
     with pytest.raises((TypeError, ValueError)) as exc:
-        validate_gateway_params("gw-bar", bad)
+        validate_gateway_params("NaiveBarGateway", bad)
     assert "hidden" not in str(exc.value)
 
 
@@ -112,7 +112,7 @@ def test_roll_closes_and_opens_are_charged_once_each(settings, fees):
             return Record(symbol, trading_day, at, close_rate=0.0005)
 
     feed = Feed()
-    session = open_session("gw-bar", feed=feed, cost_inputs=Schedule(), **settings)
+    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings)
     feed.push(Bar(symbol="FRONT", close=100))
     feed.push(Bar(symbol="NEXT", close=110))
     assert list(session.reports()) == []
@@ -140,7 +140,7 @@ def test_explicit_zero_still_requires_eligible_cost_record():
             return None
 
     feed = Feed()
-    session = open_session("gw-bar", feed=feed, cost_inputs=Missing(), commission_bp=0)
+    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Missing(), commission_bp=0)
     feed.push(Bar())
     assert list(session.reports()) == []
     session.submit(command(timing="same_close", quantity=1))
@@ -154,7 +154,7 @@ def test_conflicting_slippage_units_rejected():
     from .test_placement import Feed
 
     with pytest.raises(ValueError, match="one slippage unit"):
-        open_session("gw-bar", feed=Feed(), cost_inputs=Costs(), slippage=0, slippage_bp=0)
+        open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Costs(), slippage=0, slippage_bp=0)
 
 
 def test_estimate_observes_synthetic_fee_precision():
@@ -164,7 +164,7 @@ def test_estimate_observes_synthetic_fee_precision():
 
     feed = Feed()
     session = open_session(
-        "gw-bar",
+        "NaiveBarGateway",
         feed=feed,
         cost_inputs=Costs(),
         commission_bp=1,

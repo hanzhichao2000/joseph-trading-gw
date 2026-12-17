@@ -24,7 +24,7 @@ uv build --wheel --out-dir "$check_dir/wheels" .
 uv build --wheel --out-dir "$check_dir/wheels" plugins/bar
 python3 -m venv "$check_dir/clean"
 uv pip install --python "$check_dir/clean/bin/python" "$check_dir"/wheels/*.whl
-(cd "$check_dir" && ./clean/bin/python -c 'import joseph_trading_gw; Feed = type("Feed", (), {"fetch": lambda self: None, "ended": True}); assert "gw-bar" in joseph_trading_gw.discover_gateways(); Costs = type("Costs", (), {}); assert joseph_trading_gw.open_session("gw-bar", feed=Feed(), cost_inputs=Costs())')
+(cd "$check_dir" && ./clean/bin/python -c 'import joseph_trading_gw; Feed = type("Feed", (), {"fetch": lambda self: None, "ended": True}); assert "NaiveBarGateway" in joseph_trading_gw.discover_gateways(); Costs = type("Costs", (), {}); assert joseph_trading_gw.open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Costs())')
 (cd "$check_dir" && ./clean/bin/python -c 'import importlib.resources as r, joseph_trading_gw, joseph_trading_gw_bar; assert all(r.files(m).joinpath("py.typed").is_file() for m in (joseph_trading_gw, joseph_trading_gw_bar))')
 rm -rf "$check_dir"
 ```
