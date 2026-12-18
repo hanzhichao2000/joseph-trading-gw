@@ -47,6 +47,18 @@ invalid inputs fail closed. Each fill costs `price × quantity × multiplier × 
 fixed_per_lot`, rounded individually using decimal arithmetic. The caller supplies the adapter;
 the plugin neither opens a data provider nor reads its configuration.
 
+An account owner can call `session.bind_fill_economics(resolver)` before submitting orders.
+The session returns `False` for plugins without this capability. Pass `None` to unbind.
+For each fill the bar plugin calls the resolver with keyword arguments `symbol`, `side`,
+`offset`, `trading_day`, `quantity` (actual fill size) and `multiplier` (from the cost record).
+The owner validates the multiplier against its contract and returns the quantity closing
+today's position. Return zero for `OPEN` and `CLOSE_YESTERDAY`, the entire fill for
+`CLOSE_TODAY`, and a finite value from zero through the fill size for `CLOSE`.
+Mixed closes combine both decimal fee components before rounding once per fill.
+Estimates and budget searches skip the resolver. The owner must apply each fill before
+requesting the next report, including synthetic splits. The gateway keeps no positions.
+Without a binding, only explicit `CLOSE_TODAY` orders use the close-today schedule.
+
 Both paths apply configured slippage, exchange price limits and any explicit participation cap.
 Without `synthesis`, the order's limit price is also enforced strictly.
 Passing `FillSynthesisConfig` explicitly enables synthetic fills: `greedy` uses

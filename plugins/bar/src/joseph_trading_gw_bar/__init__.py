@@ -1,16 +1,21 @@
+from __future__ import annotations
+
 import hashlib
 import math
 import random
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import ROUND_FLOOR, Decimal, localcontext
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from joseph_api import RevisionRecord
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
 from .cash import _rate
 from .fill_synthesis import FillSynthesisConfig
+
+if TYPE_CHECKING:
+    from joseph_trading_gw import FillEconomicsResolver
 
 
 @runtime_checkable
@@ -153,6 +158,12 @@ class BarGateway:
         self._funding_claims: dict[str, set[str]] = {}
         self._conflicting_sources: set[str] = set()
         self._decision_days: dict[str, date] = {}
+        self._resolver: FillEconomicsResolver | None = None
+
+    def bind_fill_economics(self, resolver: FillEconomicsResolver | None) -> None:
+        if resolver is not None and not callable(resolver):
+            raise TypeError("fill economics resolver must be callable")
+        self._resolver = resolver
 
     def submit(self, command: OrderCommand) -> None:
         if command.order_id in self._seen:
@@ -297,7 +308,15 @@ class BarGateway:
             while lower < upper:
                 middle = (lower + upper + 1) // 2
                 quantity = Decimal(middle) * step
-                fee = self._fee(command, bar, price, quantity, FillSynthesisConfig(), bar.timestamp)
+                fee = self._fee(
+                    command,
+                    bar,
+                    price,
+                    quantity,
+                    FillSynthesisConfig(),
+                    bar.timestamp,
+                    estimate=True,
+                )
                 if quantity * decimal_price + fee <= budget:
                     lower = middle
                 else:
@@ -351,23 +370,18 @@ class BarGateway:
             raise ValueError("cost input is not yet known")
         return float(
             self._round_fee(
-                cost.rate,
-                cost.fixed_per_lot,
-                cost.multiplier,
-                price,
-                quantity,
+                self._raw_fee(cost.rate, cost.fixed_per_lot, cost.multiplier, price, quantity),
                 self._synthesis or FillSynthesisConfig(),
             )
         )
 
-    def _round_fee(
+    def _raw_fee(
         self,
         rate: float,
         fixed: float,
         multiplier: float,
         price: float,
         quantity: float | Decimal,
-        config: FillSynthesisConfig,
     ) -> Decimal:
         values = [Decimal(str(value)) for value in (rate, fixed, multiplier)]
         if any(not value.is_finite() or value < 0 for value in values) or values[2] == 0:
@@ -376,8 +390,37 @@ class BarGateway:
         # Keep the contract multiplier and the admitted record's eligibility checks.
         if self._commission_rate is not None:
             values[0], values[1] = self._commission_rate, Decimal(0)
-        raw = Decimal(str(quantity)) * (Decimal(str(price)) * values[2] * values[0] + values[1])
+        return Decimal(str(quantity)) * (Decimal(str(price)) * values[2] * values[0] + values[1])
+
+    @staticmethod
+    def _round_fee(raw: Decimal, config: FillSynthesisConfig) -> Decimal:
         return raw.quantize(Decimal(1).scaleb(-config.fee_decimals), rounding=config.fee_rounding)
+
+    def _today_quantity(
+        self, command: OrderCommand, day: date, quantity: Decimal, multiplier: float
+    ) -> Decimal:
+        if self._resolver is None:
+            return quantity if command.offset == "CLOSE_TODAY" else Decimal(0)
+        if not math.isfinite(multiplier) or multiplier <= 0:
+            raise ValueError("invalid cost input")
+        actual = float(quantity)
+        today = self._resolver(
+            symbol=command.symbol,
+            side=command.side,
+            offset=command.offset,
+            trading_day=day,
+            quantity=actual,
+            multiplier=multiplier,
+        )
+        if (
+            isinstance(today, bool)
+            or not isinstance(today, (int, float))
+            or not 0 <= today <= actual
+            or (command.offset in ("OPEN", "CLOSE_YESTERDAY") and today != 0)
+            or (command.offset == "CLOSE_TODAY" and today != actual)
+        ):
+            raise ValueError("invalid close-today quantity")
+        return quantity if today == actual else Decimal(str(today))
 
     def _fee(
         self,
@@ -387,6 +430,8 @@ class BarGateway:
         quantity: float | Decimal,
         config: FillSynthesisConfig,
         at: datetime,
+        *,
+        estimate: bool = False,
     ) -> Decimal:
         cost = self._cost_inputs.cost(command.symbol, bar.trading_date, at)
         if cost is None or cost.symbol != command.symbol or cost.trading_date != bar.trading_date:
@@ -397,14 +442,24 @@ class BarGateway:
         if command.offset in ("CLOSE", "CLOSE_YESTERDAY", "CLOSE_TODAY"):
             rate = cost.close_rate if cost.close_rate is not None else rate
             fixed = cost.close_fixed_per_lot if cost.close_fixed_per_lot is not None else fixed
-        if command.offset == "CLOSE_TODAY":
+        total = Decimal(str(quantity))
+        today = (
+            Decimal(0)
+            if estimate
+            else self._today_quantity(command, bar.trading_date, total, cost.multiplier)
+        )
+        raw = Decimal(0)
+        if total > today:
+            raw = self._raw_fee(rate, fixed, cost.multiplier, price, total - today)
+        if today:
             rate = cost.close_today_rate if cost.close_today_rate is not None else rate
             fixed = (
                 cost.close_today_fixed_per_lot
                 if cost.close_today_fixed_per_lot is not None
                 else fixed
             )
-        return self._round_fee(rate, fixed, cost.multiplier, price, quantity, config)
+            raw += self._raw_fee(rate, fixed, cost.multiplier, price, today)
+        return self._round_fee(raw, config)
 
     def _match_synthetic(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
         assert command.quantity is not None
@@ -516,29 +571,35 @@ class BarGateway:
         )
         for index, quantity in enumerate(quantities):
             amount = self._fee(command, bar, prices[index], quantity, config, times[index])
-            reports.append(
-                ExecutionReport.model_validate(
-                    {
-                        "report_id": f"{command.order_id}_FILL_{index + 1}",
-                        "order_id": command.order_id,
-                        "kind": ExecutionReportKind.FILL,
-                        "gateway_id": self.gateway_id,
-                        "venue_clock": times[index],
-                        "price": prices[index],
-                        "quantity": quantity,
-                        "trading_day": bar.trading_date,
-                        "fee": float(amount),
-                        "synthetic": {
-                            "method": config.mode,
-                            "unmet_constraints": unmet,
-                            "price_deviation_bps": deviation,
-                            "review_warning": bool(unmet),
-                        },
-                    }
-                )
+            report = ExecutionReport.model_validate(
+                {
+                    "report_id": f"{command.order_id}_FILL_{index + 1}",
+                    "order_id": command.order_id,
+                    "kind": ExecutionReportKind.FILL,
+                    "gateway_id": self.gateway_id,
+                    "venue_clock": times[index],
+                    "price": prices[index],
+                    "quantity": quantity,
+                    "trading_day": bar.trading_date,
+                    "fee": float(amount),
+                    "synthetic": {
+                        "method": config.mode,
+                        "unmet_constraints": unmet,
+                        "price_deviation_bps": deviation,
+                        "review_warning": bool(unmet),
+                    },
+                }
             )
-        yield self._report(command, ExecutionReportKind.PLACED, times[0])
-        yield from reports
+            if self._resolver is None:
+                reports.append(report)
+            else:
+                # The account owner applies this fill before resolving the next one.
+                if index == 0:
+                    yield self._report(command, ExecutionReportKind.PLACED, times[0])
+                yield report
+        if reports:
+            yield self._report(command, ExecutionReportKind.PLACED, times[0])
+            yield from reports
         self._budgets[bar.symbol] -= budgeted_quantity
         if budgeted_quantity < command.quantity:
             yield self._cancel(command, bar.timestamp, "participation")

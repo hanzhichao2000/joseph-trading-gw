@@ -57,6 +57,13 @@ def test_cash_budget_maximal_quantity_at_next_close():
 
     feed = Feed()
     gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    calls = []
+
+    def resolve(**kwargs):
+        calls.append(kwargs)
+        return 0
+
+    gateway.bind_fill_economics(resolve)
     first = Bar(close=1)
     feed.push(first)
     list(gateway.poll())
@@ -67,6 +74,7 @@ def test_cash_budget_maximal_quantity_at_next_close():
     )
     reports = list(gateway.poll())
     assert kinds(reports) == ["placed", "fill"]
+    assert [call["quantity"] for call in calls] == [reports[-1].quantity]
     assert reports[-1].exact_quantity == "9.999999999999"
     assert reports[-1].terminal is True
     assert reports[-1].fee == 0
