@@ -5,7 +5,12 @@ from typing import Any, cast
 
 from joseph_api.execution import ExecutionReport, OrderCommand
 
-from joseph_trading_gw.protocols import GATEWAY_ENTRY_POINT_GROUP, GatewayPlugin, GatewaySession
+from joseph_trading_gw.protocols import (
+    GATEWAY_ENTRY_POINT_GROUP,
+    FillEconomicsResolver,
+    GatewayPlugin,
+    GatewaySession,
+)
 
 
 class GatewayError(Exception):
@@ -88,6 +93,13 @@ class _Session:
     def estimate_execution_price(self, *, side: str, price: float) -> float:
         estimator = getattr(self._plugin, "estimate_execution_price", None)
         return price if estimator is None else float(estimator(side=side, price=price))
+
+    def bind_fill_economics(self, resolver: FillEconomicsResolver | None) -> bool:
+        binder = getattr(self._plugin, "bind_fill_economics", None)
+        if not callable(binder):
+            return False
+        binder(resolver)
+        return True
 
     def estimate_opening_fee(
         self, *, symbol: str, trading_day: date, at: datetime, price: float, quantity: float

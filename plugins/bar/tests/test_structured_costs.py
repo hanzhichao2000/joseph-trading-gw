@@ -267,3 +267,118 @@ def test_invalid_and_future_records_fail_closed():
     ):
         with pytest.raises(ValueError):
             run(FillSynthesisConfig(), costs=BadCosts(**changes))
+
+
+def bound_session(resolver, *, rates=None, **settings):
+    from joseph_trading_gw import open_session
+
+    from .test_placement import Bar, Feed
+
+    class Schedule:
+        def cost(self, symbol, trading_day, at):
+            return Record(
+                symbol,
+                trading_day,
+                at,
+                rate=0,
+                fixed_per_lot=1,
+                **(rates or {"close_fixed_per_lot": 2, "close_today_fixed_per_lot": 20}),
+            )
+
+    feed = Feed()
+    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings)
+    assert session.bind_fill_economics(resolver) is True
+    feed.push(Bar())
+    assert list(session.reports()) == []
+    return session
+
+
+@pytest.mark.parametrize(
+    ("offset", "today", "fee"),
+    [
+        ("OPEN", 0, 2),
+        ("CLOSE_YESTERDAY", 0, 4),
+        ("CLOSE_TODAY", 2, 40),
+        ("CLOSE", 0, 4),
+        ("CLOSE", 1, 22),
+        ("CLOSE", 2, 40),
+    ],
+)
+def test_bound_fill_uses_actual_quantity(offset, today, fee):
+    calls = []
+
+    def resolve(**kwargs):
+        calls.append(kwargs)
+        return today
+
+    session = bound_session(resolve, participation=0.2)
+    session.submit(command(timing="same_close", quantity=3, side="SELL", offset=offset))
+    fills = [r for r in session.reports() if r.kind == "fill"]
+    assert [(r.quantity, r.fee) for r in fills] == [(2, fee)]
+    assert calls == [
+        {
+            "symbol": "ABC",
+            "side": "SELL",
+            "offset": offset,
+            "trading_day": date(2026, 1, 1),
+            "quantity": 2,
+            "multiplier": 10,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("settings", "fee"),
+    [
+        ({"rates": {"close_fixed_per_lot": 0.004, "close_today_fixed_per_lot": 0.003}}, 0.01),
+        (
+            {
+                "rates": {
+                    "close_rate": 0.001,
+                    "close_fixed_per_lot": 2,
+                    "close_today_fixed_per_lot": 0,
+                }
+            },
+            4.1,
+        ),
+        ({"rates": {"close_rate": 0.001, "close_fixed_per_lot": 2, "close_today_rate": 0}}, 5.05),
+        ({"commission_bp": 0}, 0),
+        ({"commission_bp": 20}, 4.2),
+    ],
+)
+def test_mixed_close_rounds_once_after_fallbacks_and_overrides(settings, fee):
+    session = bound_session(lambda **kwargs: 1, **settings)
+    session.submit(command(timing="same_close", quantity=2, offset="CLOSE"))
+    assert [r.fee for r in session.reports() if r.kind == "fill"] == [fee]
+
+
+def test_synthetic_close_resolves_each_fill_after_owner_applies_previous_fill():
+    fees = []
+    session = bound_session(
+        lambda **kwargs: 0 if not fees else 1, synthesis=FillSynthesisConfig(fills_per_bar=2)
+    )
+    session.submit(command(timing="same_close", quantity=2, offset="CLOSE"))
+    for report in session.reports():
+        if report.kind == "fill":
+            fees.append(report.fee)
+    assert fees == [2, 20]
+    assert session.bind_fill_economics(None)
+    session.submit(command("next", timing="same_close", quantity=2, offset="CLOSE"))
+    assert [r.fee for r in session.reports() if r.kind == "fill"] == [2, 2]
+
+
+@pytest.mark.parametrize(
+    ("offset", "bad"),
+    [
+        ("OPEN", 1),
+        ("CLOSE_YESTERDAY", 1),
+        ("CLOSE_TODAY", 0),
+        *(("CLOSE", value) for value in (-1, 3, True, None, "1", float("nan"), float("inf"))),
+    ],
+)
+def test_invalid_resolution_fails_before_fill(offset, bad):
+    session = bound_session(lambda **kwargs: bad, commission_bp=0)
+    session.submit(command(timing="same_close", quantity=2, offset=offset))
+    with pytest.raises(ValueError, match="close-today quantity"):
+        for report in session.reports():
+            assert report.kind != "fill"

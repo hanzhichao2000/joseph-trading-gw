@@ -5,10 +5,16 @@ from joseph_trading_gw.host import (
     open_session,
     validate_gateway_params,
 )
-from joseph_trading_gw.protocols import GATEWAY_ENTRY_POINT_GROUP, GatewayPlugin, GatewaySession
+from joseph_trading_gw.protocols import (
+    GATEWAY_ENTRY_POINT_GROUP,
+    FillEconomicsResolver,
+    GatewayPlugin,
+    GatewaySession,
+)
 
 __all__ = [
     "GATEWAY_ENTRY_POINT_GROUP",
+    "FillEconomicsResolver",
     "GatewayError",
     "GatewayPlugin",
     "GatewaySession",
