@@ -167,10 +167,8 @@ def test_synthetic_reports_conserve_the_admitted_quantity(mode, count, quantity)
     sizes = [f.quantity for f in fills]
     assert len(sizes) == count and min(sizes) > 0
     assert fsum(sizes) == quantity
-    running = 0.0
-    for size in sizes:
-        running += size
-    assert running == quantity
+    if mode == "greedy" and fsum([quantity / count] * count) == quantity:
+        assert sizes == [quantity / count] * count
 
 
 def test_four_equal_fills_keep_per_report_half_cent_rounding():
@@ -194,3 +192,18 @@ def test_split_conserves_even_the_smallest_representable_quantity():
     from joseph_trading_gw_bar.fill_synthesis import split_quantities
 
     assert split_quantities(5e-324, [1.0] * 4) == [5e-324]
+
+
+@pytest.mark.parametrize("quantity,count,unit_fee,size", [(1, 10, 0.05, 0.1), (0.07, 14, 1, 0.005)])
+def test_equal_reports_at_half_cent_keep_the_same_fee(quantity, count, unit_fee, size):
+    class Schedule:
+        def cost(self, symbol, trading_day, at):
+            return CostRecord(symbol, trading_day, at, fixed_per_lot=unit_fee)
+
+    fills = run(
+        FillSynthesisConfig(fills_per_bar=count),
+        costs=Schedule(),
+        order=command(timing="same_close", quantity=quantity),
+    )
+    assert [(f.quantity, f.fee) for f in fills] == [(size, 0.01)] * count
+    assert fsum(f.quantity for f in fills) == quantity

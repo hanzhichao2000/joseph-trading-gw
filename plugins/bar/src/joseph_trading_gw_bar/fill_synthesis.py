@@ -59,14 +59,28 @@ class FillSynthesisConfig:
 
 
 def split_quantities(budget: float, weights: list[float]) -> list[float]:
-    """Conserve the fill budget under accurate and sequential summation."""
-    total = math.fsum(weights)
-    parts = [budget * (weight / total) for weight in weights[:-1]]
-    parts.append(math.fsum([budget, *(-part for part in parts)]))
-    running = 0.0
-    for part in parts:
-        running += part
-    if running == budget and math.fsum(parts) == budget and min(parts) > 0:
+    """Keep equal fills equal when their accurately summed size fits the budget."""
+    if all(weight == weights[0] for weight in weights):
+        equal = [budget / len(weights)] * len(weights)
+        if math.fsum(equal) == budget:
+            return equal
+
+    # Preserve historical weighted reports whenever the original split conserves size.
+    total = sum(weights)
+    parts = []
+    remaining = budget
+    for weight in weights[:-1]:
+        quantity = min(remaining, budget * (weight / total))
+        if quantity > 0:
+            parts.append(quantity)
+            remaining -= quantity
+    if remaining > 0:
+        parts.append(remaining)
+    if math.fsum(parts) == budget:
+        return parts
+
+    parts[-1] = math.fsum([budget, *(-part for part in parts[:-1])])
+    if parts[-1] > 0 and math.fsum(parts) == budget:
         return parts
 
     # If a rounded sum straddles the budget, distribute whole units of its

@@ -65,13 +65,14 @@ Passing `FillSynthesisConfig` explicitly enables synthetic fills: `greedy` uses
 `fills_per_bar`, while `sample` uses `min_fills`, `max_fills`, `seed`, and
 `price_tolerance_bps`. Sampled prices use the intersection of the tolerance around the
 slippage-adjusted target and the applicable price bounds when feasible. Neither OHLC nor
-sampling can undo configured adverse slippage. Synthetic quantities sum to the
-available fill quantity both in report order and with `math.fsum`. If rounding
-would change the total, the gateway allocates in units of the total's floating-point
-spacing and emits only positive quantities. Historical splits may differ at the
-last decimal places, which can affect fees at a rounding boundary. For example,
-four equal fills of 0.1 total at one currency unit per lot each charge 0.03
-under the default half-up rounding. Sampled fill times lie
+sampling can undo configured adverse slippage. Synthetic quantities sum to the available
+fill quantity with `math.fsum`. Greedy splits use equal sizes whenever their
+accurate sum matches the budget. For example, splitting one unit into ten fills
+at 0.05 per unit gives ten fills of 0.1, each charged 0.01 under default half-up
+rounding. Historical splits can differ at rounding boundaries. Use an order
+manager with accurate cumulative fill accounting before enabling synthetic
+fills. Sequential float addition may leave a remainder or exceed the order.
+Sampled fill times lie
 between order eligibility, the bar's optional `open_time`, and the bar time; when `open_time`
 is absent, the bar time is used. Every synthetic fill reports its actual volume-weighted
 average price deviation and any unmet constraints as a review warning. `fee_decimals` and
