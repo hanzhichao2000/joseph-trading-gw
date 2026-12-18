@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import date, timedelta
+from math import fsum
 
 import pytest
 from joseph_trading_gw_bar import BarGateway, FillSynthesisConfig
@@ -153,3 +154,43 @@ def test_metadata_reports_actual_sample_vwap_deviation():
     )
     deviation = (sum(f.price * f.quantity for f in fills) / 4 / 105 - 1) * 10000
     assert all(f.synthetic.price_deviation_bps == pytest.approx(deviation) for f in fills)
+
+
+@pytest.mark.parametrize("mode", ["greedy", "sample"])
+@pytest.mark.parametrize("count", range(2, 11))
+@pytest.mark.parametrize("quantity", [0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.9, 1, 1.2, 2.3])
+def test_synthetic_reports_conserve_the_admitted_quantity(mode, count, quantity):
+    config = FillSynthesisConfig(
+        mode=mode, fills_per_bar=count, min_fills=count, max_fills=count, seed=17
+    )
+    fills = run(config, order=command(timing="same_close", quantity=quantity))
+    sizes = [f.quantity for f in fills]
+    assert len(sizes) == count and min(sizes) > 0
+    assert fsum(sizes) == quantity
+    running = 0.0
+    for size in sizes:
+        running += size
+    assert running == quantity
+
+
+def test_four_equal_fills_keep_per_report_half_cent_rounding():
+    class Schedule:
+        def cost(self, symbol, trading_day, at):
+            return CostRecord(
+                symbol, trading_day, at, fixed_per_lot=1, close_today_fixed_per_lot=20
+            )
+
+    config = FillSynthesisConfig(fills_per_bar=4)
+    for side, offset, fee in (("BUY", "OPEN", 0.03), ("SELL", "CLOSE_TODAY", 0.50)):
+        fills = run(
+            config,
+            costs=Schedule(),
+            order=command(timing="same_close", quantity=0.1, side=side, offset=offset),
+        )
+        assert [(r.quantity, r.fee) for r in fills] == [(0.025, fee)] * 4
+
+
+def test_split_conserves_even_the_smallest_representable_quantity():
+    from joseph_trading_gw_bar.fill_synthesis import split_quantities
+
+    assert split_quantities(5e-324, [1.0] * 4) == [5e-324]

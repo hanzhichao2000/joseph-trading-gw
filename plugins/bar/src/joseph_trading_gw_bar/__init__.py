@@ -12,7 +12,7 @@ from joseph_api import RevisionRecord
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
 from .cash import _rate
-from .fill_synthesis import FillSynthesisConfig
+from .fill_synthesis import FillSynthesisConfig, split_quantities
 
 if TYPE_CHECKING:
     from joseph_trading_gw import FillEconomicsResolver
@@ -529,16 +529,7 @@ class BarGateway:
             if config.mode == "greedy"
             else [rng.random() + 0.01 for _ in range(count)]
         )
-        total = sum(weights)
-        quantities = []
-        remaining = budgeted_quantity
-        for weight in weights[:-1]:
-            quantity = min(remaining, budgeted_quantity * (weight / total))
-            if quantity > 0:
-                quantities.append(quantity)
-                remaining -= quantity
-        if remaining > 0:
-            quantities.append(remaining)
+        quantities = split_quantities(budgeted_quantity, weights)
         prices = [price] * len(quantities)
         if config.mode == "sample" and lower <= upper:
             radius = reference * config.price_tolerance_bps / 10000
