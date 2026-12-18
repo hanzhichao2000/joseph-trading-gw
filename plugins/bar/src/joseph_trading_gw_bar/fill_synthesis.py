@@ -56,3 +56,46 @@ class FillSynthesisConfig:
             or self.fee_decimals < 0
         ):
             raise ValueError("invalid fill synthesis configuration")
+
+
+def split_quantities(budget: float, weights: list[float]) -> list[float]:
+    """Keep equal fills equal when their accurately summed size fits the budget."""
+    if all(weight == weights[0] for weight in weights):
+        equal = [budget / len(weights)] * len(weights)
+        if math.fsum(equal) == budget:
+            return equal
+
+    # Preserve historical weighted reports whenever the original split conserves size.
+    total = sum(weights)
+    parts = []
+    remaining = budget
+    for weight in weights[:-1]:
+        quantity = min(remaining, budget * (weight / total))
+        if quantity > 0:
+            parts.append(quantity)
+            remaining -= quantity
+    if remaining > 0:
+        parts.append(remaining)
+    if math.fsum(parts) == budget:
+        return parts
+
+    parts[-1] = math.fsum([budget, *(-part for part in parts[:-1])])
+    if parts[-1] > 0 and math.fsum(parts) == budget:
+        return parts
+
+    # If a rounded sum straddles the budget, distribute whole units of its
+    # floating-point spacing. All partial sums then fit the float significand.
+    unit = math.ulp(budget)
+    units = int(budget / unit)
+    allocated = 0
+    cumulative = 0.0
+    result = []
+    for weight in weights[:-1]:
+        cumulative += weight
+        boundary = min(units, round(units * (cumulative / total)))
+        if boundary > allocated:
+            result.append((boundary - allocated) * unit)
+            allocated = boundary
+    if allocated < units:
+        result.append((units - allocated) * unit)
+    return result

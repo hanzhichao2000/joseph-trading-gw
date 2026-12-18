@@ -65,7 +65,14 @@ Passing `FillSynthesisConfig` explicitly enables synthetic fills: `greedy` uses
 `fills_per_bar`, while `sample` uses `min_fills`, `max_fills`, `seed`, and
 `price_tolerance_bps`. Sampled prices use the intersection of the tolerance around the
 slippage-adjusted target and the applicable price bounds when feasible. Neither OHLC nor
-sampling can undo configured adverse slippage. Sampled fill times lie
+sampling can undo configured adverse slippage. Synthetic quantities sum to the available
+fill quantity with `math.fsum`. Greedy splits use equal sizes whenever their
+accurate sum matches the budget. For example, splitting one unit into ten fills
+at 0.05 per unit gives ten fills of 0.1, each charged 0.01 under default half-up
+rounding. Historical splits can differ at rounding boundaries. Use an order
+manager with accurate cumulative fill accounting before enabling synthetic
+fills. Sequential float addition may leave a remainder or exceed the order.
+Sampled fill times lie
 between order eligibility, the bar's optional `open_time`, and the bar time; when `open_time`
 is absent, the bar time is used. Every synthetic fill reports its actual volume-weighted
 average price deviation and any unmet constraints as a review warning. `fee_decimals` and
