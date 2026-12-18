@@ -80,7 +80,12 @@ The default commission source is `execution-costs`. Explicit `commission_bp` rep
 both the variable and fixed charge on each opening and closing leg. Zero overrides the
 historical fee. All cases require an eligible cost record and its contract multiplier.
 `slippage_bp` defaults to zero and adjusts the execution price once. The Python constructor
-also accepts fractional `slippage` instead of `slippage_bp`. The optional `participation`
+also accepts fractional `slippage` instead of `slippage_bp`. With `bar_class="daily"`,
+the bar gateway applies slippage in decimal arithmetic before returning the adjusted
+price as a float. Estimates, order limit checks and matching use this same price.
+For example, buying 100 units at 2.20 with five basis points of slippage costs
+220.11 before fees. Other bar classes retain their existing float pricing.
+The optional `participation`
 fraction ranges from zero to one. The host session's optional
 `estimate_execution_price(side=..., price=...)` applies slippage to a raw mark. It falls
 back to the mark for plugins without a price estimator. Pass this adjusted estimate to

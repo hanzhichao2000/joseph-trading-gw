@@ -133,6 +133,11 @@ class BarGateway:
         }
         self.validate_params({k: v for k, v in params.items() if v is not None})
         self._slippage = slippage if slippage is not None else float(slippage_bp or 0.0) / 10000
+        self._daily_slippage = (
+            (Decimal(str(slippage)) if slippage is not None else _rate(slippage_bp or 0) / 10000)
+            if bar_class == "daily"
+            else None
+        )
         self._commission_rate = (
             None if commission_bp is None else _rate(commission_bp) / Decimal(10000)
         )
@@ -207,6 +212,9 @@ class BarGateway:
         """Apply adverse slippage to a raw mark, before matching limits and availability."""
         if side not in ("BUY", "SELL"):
             raise ValueError("invalid side")
+        if self._daily_slippage is not None:
+            adjustment = self._daily_slippage if side == "BUY" else -self._daily_slippage
+            return float(Decimal(str(price)) * (1 + adjustment))
         return price * (1 + self._slippage if side == "BUY" else 1 - self._slippage)
 
     def _match(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
@@ -694,8 +702,8 @@ class BarGateway:
                     sell_bar, buy_bar = bars[sell.symbol], bars[buy.symbol]
                     sell_key = (sell.symbol, *key)
                     buy_key = (buy.symbol, *key)
-                    sell_price = sell_bar.close * (1 - max(self._slippage, 0))
-                    buy_price = buy_bar.close * (1 + max(self._slippage, 0))
+                    sell_price = self.estimate_execution_price(side="SELL", price=sell_bar.close)
+                    buy_price = self.estimate_execution_price(side="BUY", price=buy_bar.close)
                     if (
                         any(
                             not math.isfinite(b.close)
@@ -729,9 +737,7 @@ class BarGateway:
                 self._budgets[buy.symbol] = self._bar_budgets[buy_key]
                 assert sell.exact_quantity is not None
                 quantity = Decimal(sell.exact_quantity)
-                price = float(
-                    sell_bar.close * (1 - self._slippage) if self._slippage > 0 else sell_bar.close
-                )
+                price = self.estimate_execution_price(side="SELL", price=sell_bar.close)
                 if (
                     (sell_bar.limit_down is not None and price <= sell_bar.limit_down)
                     or (sell.type == "LIMIT" and sell.price is not None and price < sell.price)
