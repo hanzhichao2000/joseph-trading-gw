@@ -28,9 +28,9 @@ def pair():
     )
 
 
-def setup_pair():
+def setup_pair(**settings):
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", **settings)
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -504,3 +504,13 @@ def test_end_of_feed_clears_pair_bar_state():
     assert [r.kind.value for r in gateway.poll()] == ["cancel", "cancel"]
     assert gateway._pairs == {}
     assert gateway._pair_bars == {}
+
+
+def test_daily_pair_checks_and_fills_at_the_same_adjusted_prices():
+    feed, gateway, _, _ = setup_pair(slippage_bp=5)
+    feed.push(later("A", close=1.11))
+    feed.push(later("B", close=2.2, limit_up=2.2011000000000003))
+    assert [(r.order_id, r.price) for r in gateway.poll() if r.kind.value == "fill"] == [
+        ("sell", 1.109445),
+        ("buy", 2.2011),
+    ]

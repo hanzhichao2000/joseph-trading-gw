@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 
+import pytest
 from joseph_trading_gw_bar import BarGateway
 
 from .test_placement import Bar, CostRecord, Feed, ZeroCosts, command, kinds
@@ -139,3 +141,36 @@ def test_funding_without_decision_bar_is_rejected():
         ("received", None),
         ("reject", "no bar at as_of"),
     ]
+
+
+@pytest.mark.parametrize("settings", [{"slippage_bp": 5}, {"slippage": 0.0005}])
+@pytest.mark.parametrize("side,mark,expected", [("BUY", 2.2, 2.2011), ("SELL", 1.11, 1.109445)])
+def test_daily_slippage_matches_estimate_and_exact_limit(settings, side, mark, expected):
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", **settings)
+    first = Bar(close=mark)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(
+        command(side=side, type="LIMIT", price=expected, quantity=100, timing="next_close")
+    )
+    assert kinds(list(gateway.poll())) == ["received"]
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    reports = list(gateway.poll())
+    assert kinds(reports) == ["placed", "fill"]
+    assert reports[-1].price == gateway.estimate_execution_price(side=side, price=mark) == expected
+    if side == "BUY":
+        assert Decimal(str(reports[-1].price)) * 100 == Decimal("220.11")
+
+
+@pytest.mark.parametrize("bar_class", [None, "minute"])
+def test_non_daily_slippage_keeps_existing_float_pricing(bar_class):
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class=bar_class, slippage_bp=5)
+    feed.push(Bar(close=2.2))
+    list(gateway.poll())
+    gateway.submit(command(timing="same_close"))
+    (fill,) = (r for r in gateway.poll() if r.kind.value == "fill")
+    assert fill.price == gateway.estimate_execution_price(side="BUY", price=2.2) == 2.2 * 1.0005
