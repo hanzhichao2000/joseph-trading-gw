@@ -1,18 +1,21 @@
+from __future__ import annotations
+
 import hashlib
 import math
 import random
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import ROUND_FLOOR, Decimal, localcontext
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from joseph_api import RevisionRecord
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
-from joseph_trading_gw import FillEconomicsResolver
-
 from .cash import _rate
 from .fill_synthesis import FillSynthesisConfig
+
+if TYPE_CHECKING:
+    from joseph_trading_gw import FillEconomicsResolver
 
 
 @runtime_checkable
