@@ -85,8 +85,10 @@ class BarGateway:
     @staticmethod
     def validate_params(params: dict[str, Any]) -> dict[str, Any]:
         """Validate public settings before market data access, excluding runtime inputs."""
-        if params.keys() - {"commission_bp", "slippage_bp", "participation"}:
+        if params.keys() - {"commission_bp", "slippage_bp", "participation", "round_fees"}:
             raise ValueError("unsupported bar gateway parameter")
+        if type(params.get("round_fees", True)) is not bool:
+            raise ValueError("round_fees must be a boolean")
         commission = _rate(params["commission_bp"]) if "commission_bp" in params else None
         slip = _rate(params.get("slippage_bp", 0))
         cap = params.get("participation")
@@ -100,6 +102,7 @@ class BarGateway:
             "slippage_source": "params" if "slippage_bp" in params else "default",
             "slippage_bp": float(slip),
             "participation": cap,
+            **({"round_fees": params["round_fees"]} if "round_fees" in params else {}),
         }
 
     def __init__(
@@ -110,6 +113,7 @@ class BarGateway:
         slippage: float | None = None,
         slippage_bp: float | None = None,
         commission_bp: float | None = None,
+        round_fees: bool = True,
         participation: float | None = None,
         synthesis: FillSynthesisConfig | None = None,
         cost_inputs: CostInputs | None = None,
@@ -117,6 +121,9 @@ class BarGateway:
     ) -> None:
         if cost_inputs is None:
             raise ValueError("admitted cost inputs are required")
+        if type(round_fees) is not bool:
+            raise ValueError("round_fees must be a boolean")
+        self._round_fees = round_fees
         self._synthesis = synthesis
         self._bar_class = bar_class
         self._cost_inputs = cost_inputs
@@ -400,8 +407,9 @@ class BarGateway:
             values[0], values[1] = self._commission_rate, Decimal(0)
         return Decimal(str(quantity)) * (Decimal(str(price)) * values[2] * values[0] + values[1])
 
-    @staticmethod
-    def _round_fee(raw: Decimal, config: FillSynthesisConfig) -> Decimal:
+    def _round_fee(self, raw: Decimal, config: FillSynthesisConfig) -> Decimal:
+        if not self._round_fees:
+            return raw
         return raw.quantize(Decimal(1).scaleb(-config.fee_decimals), rounding=config.fee_rounding)
 
     def _today_quantity(
