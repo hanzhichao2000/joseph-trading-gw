@@ -95,6 +95,9 @@ effective = validate_gateway_params("NaiveBarGateway", params)
 session = open_session("NaiveBarGateway", feed=feed, cost_inputs=cost_inputs, **params)
 ```
 
+By default the bar gateway rounds fees to cents unless fill synthesis specifies another precision.
+Set `round_fees: false` to disable fee rounding for both estimates and fills.
+
 The default commission source is `execution-costs`. Explicit `commission_bp` replaces
 both the variable and fixed charge on each opening and closing leg. Zero overrides the
 historical fee. All cases require an eligible cost record and its contract multiplier.
