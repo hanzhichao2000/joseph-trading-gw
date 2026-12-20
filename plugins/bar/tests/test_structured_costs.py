@@ -12,6 +12,8 @@ from .test_placement import command
     ("options", "fee", "price"),
     [
         ({}, 6.10, 105.0),
+        ({"commission_bp": 5.01}, 1.05, 105.0),
+        ({"commission_bp": 5.01, "round_fees": False}, 1.0521, 105.0),
         ({"commission_bp": 0}, 0, 105.0),
         ({"commission_bp": 20, "slippage_bp": 100}, 4.24, 106.05),
     ],
@@ -382,3 +384,11 @@ def test_invalid_resolution_fails_before_fill(offset, bad):
     with pytest.raises(ValueError, match="close-today quantity"):
         for report in session.reports():
             assert report.kind != "fill"
+
+
+@pytest.mark.parametrize("invalid", [None, 0, 1, "false"])
+def test_round_fees_requires_a_boolean(invalid):
+    from joseph_trading_gw import validate_gateway_params
+
+    with pytest.raises(ValueError, match="round_fees"):
+        validate_gateway_params("NaiveBarGateway", {"round_fees": invalid})
