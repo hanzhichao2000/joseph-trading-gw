@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -174,3 +174,122 @@ def test_non_daily_slippage_keeps_existing_float_pricing(bar_class):
     gateway.submit(command(timing="same_close"))
     (fill,) = (r for r in gateway.poll() if r.kind.value == "fill")
     assert fill.price == gateway.estimate_execution_price(side="BUY", price=2.2) == 2.2 * 1.0005
+
+
+def test_post_close_real_bar_and_next_day_zero_volume():
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", post_close_time="15:00")
+    first = replace(Bar(), timestamp=datetime(2026, 1, 1, 15), close=101)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(as_of=datetime(2026, 1, 1, 18), timing="next_close"))
+    assert kinds(list(gateway.poll())) == ["received"]
+    feed.push(
+        replace(first, timestamp=datetime(2026, 1, 2, 15), trading_date=date(2026, 1, 2), volume=0)
+    )
+    assert kinds(list(gateway.poll())) == ["cancel"]
+
+
+def test_post_close_fills_only_at_next_real_close():
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", post_close_time="15:00")
+    first = replace(Bar(), timestamp=datetime(2026, 1, 1, 15))
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(as_of=datetime(2026, 1, 1, 18), timing="next_close"))
+    list(gateway.poll())
+    feed.push(replace(first, timestamp=datetime(2026, 1, 2, 14), trading_date=date(2026, 1, 2)))
+    assert list(gateway.poll()) == []
+    feed.push(
+        replace(first, timestamp=datetime(2026, 1, 2, 15), trading_date=date(2026, 1, 2), close=107)
+    )
+    reports = list(gateway.poll())
+    assert kinds(reports) == ["placed", "fill"]
+    assert reports[-1].price == 107
+    assert reports[-1].venue_clock == datetime(2026, 1, 2, 15)
+
+
+@pytest.mark.parametrize(
+    "bar,decision,options,symbol",
+    [
+        (
+            Bar(timestamp=datetime(2026, 1, 1, 15)),
+            datetime(2026, 1, 1, 18),
+            {},
+            "ABC",
+        ),
+        (
+            Bar(timestamp=datetime(2026, 1, 1, 15)),
+            datetime(2026, 1, 2, 18),
+            {"post_close_time": "15:00"},
+            "ABC",
+        ),
+        (
+            Bar(timestamp=datetime(2026, 1, 1, 15)),
+            datetime(2026, 1, 1, 14),
+            {"post_close_time": "15:00"},
+            "ABC",
+        ),
+        (
+            Bar(timestamp=datetime(2026, 1, 1, 14)),
+            datetime(2026, 1, 1, 18),
+            {"post_close_time": "15:00"},
+            "ABC",
+        ),
+        (
+            Bar(timestamp=datetime(2026, 1, 1, 15)),
+            datetime(2026, 1, 1, 18),
+            {"post_close_time": "15:00"},
+            "OTHER",
+        ),
+    ],
+)
+def test_post_close_rejects_unqualified_decision(bar, decision, options, symbol):
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", **options)
+    feed.push(bar)
+    list(gateway.poll())
+    gateway.submit(command(symbol=symbol, as_of=decision, timing="next_close"))
+    assert [(r.kind.value, r.reason) for r in gateway.poll()] == [
+        ("received", None),
+        ("reject", "no bar at as_of"),
+    ]
+
+
+def test_post_close_discovery_and_validated_session():
+    from joseph_trading_gw import open_session, validate_gateway_params
+
+    params = {"post_close_time": "15:00"}
+    assert validate_gateway_params("NaiveBarGateway", params)["post_close_time"] == "15:00"
+    feed = Feed()
+    session = open_session(
+        "NaiveBarGateway", feed=feed, cost_inputs=ZeroCosts(), bar_class="daily", **params
+    )
+    feed.push(replace(Bar(), timestamp=datetime(2026, 1, 1, 15)))
+    assert list(session.reports()) == []
+    session.submit(command(as_of=datetime(2026, 1, 1, 18), timing="next_close"))
+    assert kinds(list(session.reports())) == ["received"]
+    feed.push(replace(Bar(), timestamp=datetime(2026, 1, 2, 15), trading_date=date(2026, 1, 2)))
+    assert kinds(list(session.reports())) == ["placed", "fill"]
+
+
+def test_post_close_limits_fill_to_actual_volume():
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", post_close_time="15:00")
+    first = replace(Bar(), timestamp=datetime(2026, 1, 1, 15))
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(as_of=datetime(2026, 1, 1, 18), timing="next_close", quantity=8))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=datetime(2026, 1, 2, 15), trading_date=date(2026, 1, 2), volume=3)
+    )
+    reports = list(gateway.poll())
+    assert kinds(reports) == ["placed", "fill", "cancel"]
+    assert reports[1].quantity == 3
+
+
+@pytest.mark.parametrize("value", ["3:00", "15:00:00", "25:00", True, 15])
+def test_invalid_post_close_time(value):
+    with pytest.raises(ValueError, match="post_close_time"):
+        BarGateway(Feed(), cost_inputs=ZeroCosts(), post_close_time=value)

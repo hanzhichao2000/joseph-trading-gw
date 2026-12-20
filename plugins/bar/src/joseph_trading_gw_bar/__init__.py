@@ -4,7 +4,7 @@ import hashlib
 import math
 import random
 from collections.abc import Iterator
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -85,7 +85,13 @@ class BarGateway:
     @staticmethod
     def validate_params(params: dict[str, Any]) -> dict[str, Any]:
         """Validate public settings before market data access, excluding runtime inputs."""
-        if params.keys() - {"commission_bp", "slippage_bp", "participation", "round_fees"}:
+        if params.keys() - {
+            "commission_bp",
+            "slippage_bp",
+            "participation",
+            "round_fees",
+            "post_close_time",
+        }:
             raise ValueError("unsupported bar gateway parameter")
         if type(params.get("round_fees", True)) is not bool:
             raise ValueError("round_fees must be a boolean")
@@ -96,7 +102,18 @@ class BarGateway:
             isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 <= cap <= 1
         ):
             raise ValueError("participation must be numeric and in [0, 1]")
+        close_time = params.get("post_close_time")
+        if close_time is not None:
+            if not isinstance(close_time, str) or len(close_time) != 5:
+                raise ValueError("post_close_time must be HH:MM")
+            try:
+                parsed = time.fromisoformat(close_time)
+            except ValueError as exc:
+                raise ValueError("post_close_time must be HH:MM") from exc
+            if parsed.strftime("%H:%M") != close_time:
+                raise ValueError("post_close_time must be HH:MM")
         return {
+            **({"post_close_time": close_time} if "post_close_time" in params else {}),
             "commission_source": "execution-costs" if commission is None else "params",
             "commission_bp": None if commission is None else float(commission),
             "slippage_source": "params" if "slippage_bp" in params else "default",
@@ -118,6 +135,7 @@ class BarGateway:
         synthesis: FillSynthesisConfig | None = None,
         cost_inputs: CostInputs | None = None,
         bar_class: str | None = None,
+        post_close_time: str | None = None,
     ) -> None:
         if cost_inputs is None:
             raise ValueError("admitted cost inputs are required")
@@ -142,8 +160,12 @@ class BarGateway:
             "commission_bp": commission_bp,
             "slippage_bp": slippage_bp,
             "participation": participation,
+            "post_close_time": post_close_time,
         }
         self.validate_params({k: v for k, v in params.items() if v is not None})
+        self._post_close_time = (
+            time.fromisoformat(post_close_time) if post_close_time is not None else None
+        )
         self._slippage = slippage if slippage is not None else float(slippage_bp or 0.0) / 10000
         self._daily_slippage = (
             (Decimal(str(slippage)) if slippage is not None else _rate(slippage_bp or 0) / 10000)
@@ -170,6 +192,7 @@ class BarGateway:
         self._funding_claims: dict[str, set[str]] = {}
         self._conflicting_sources: set[str] = set()
         self._decision_days: dict[str, date] = {}
+        self._post_close_orders: set[str] = set()
         self._resolver: FillEconomicsResolver | None = None
 
     def bind_fill_economics(self, resolver: FillEconomicsResolver | None) -> None:
@@ -182,6 +205,40 @@ class BarGateway:
             raise ValueError("duplicate order id")
         self._seen.add(command.order_id)
         self._queued.append(command)
+
+    def _decision_bar(self, command: OrderCommand) -> BarLike | None:
+        bar = self._bars.get(command.symbol)
+        if bar is None:
+            return None
+        if bar.timestamp == command.as_of:
+            return bar
+        if self._post_close_time is None or self._bar_class != "daily":
+            return None
+        try:
+            decision = (
+                command.as_of.astimezone(bar.timestamp.tzinfo)
+                if bar.timestamp.tzinfo
+                else command.as_of
+            )
+            if (command.as_of.utcoffset() is None) != (bar.timestamp.utcoffset() is None):
+                return None
+            if (
+                bar.timestamp.time() == self._post_close_time
+                and bar.timestamp.date() == bar.trading_date
+                and decision.date() == bar.trading_date
+                and command.as_of > bar.timestamp
+            ):
+                return bar
+        except (ValueError, TypeError, OverflowError):
+            return None
+        return None
+
+    def _post_close_bar(self, bar: BarLike) -> bool:
+        return (
+            self._post_close_time is not None
+            and bar.timestamp.time() == self._post_close_time
+            and bar.timestamp.date() == bar.trading_date
+        )
 
     def _now(self, command: OrderCommand) -> datetime:
         return max(self._latest, command.as_of) if self._latest is not None else command.as_of
@@ -236,6 +293,8 @@ class BarGateway:
         return price * (1 + self._slippage if side == "BUY" else 1 - self._slippage)
 
     def _match(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
+        if command.order_id in self._post_close_orders:
+            self._budgets[bar.symbol] = min(self._budgets[bar.symbol], bar.volume)
         if command.quantity is None:
             yield from self._match_cash_budget(command, bar)
             return
@@ -712,11 +771,22 @@ class BarGateway:
                     and command.as_of < bar.timestamp
                     and (
                         command.timing != "next_close"
-                        or bar.trading_date > self._decision_days[command.order_id]
+                        or (
+                            bar.trading_date > self._decision_days[command.order_id]
+                            and (
+                                command.order_id not in self._post_close_orders
+                                or self._post_close_bar(bar)
+                            )
+                        )
                     )
                 ):
                     if self._ready(command, bar.timestamp):
-                        yield from self._match(command, bar)
+                        if command.order_id in self._post_close_orders and (
+                            not math.isfinite(bar.volume) or bar.volume <= 0
+                        ):
+                            yield self._cancel(command, bar.timestamp, "no fill at the bar")
+                        else:
+                            yield from self._match(command, bar)
                     else:
                         deferred.append((command, bar))
                 else:
@@ -729,7 +799,12 @@ class BarGateway:
                 if self._ready(command, bar.timestamp):
                     budget_key = (bar.symbol, bar.trading_date, bar.timestamp)
                     self._budgets[bar.symbol] = self._bar_budgets[budget_key]
-                    yield from self._match(command, bar)
+                    if command.order_id in self._post_close_orders and (
+                        not math.isfinite(bar.volume) or bar.volume <= 0
+                    ):
+                        yield self._cancel(command, bar.timestamp, "no fill at the bar")
+                    else:
+                        yield from self._match(command, bar)
                     self._bar_budgets[budget_key] = self._budgets[bar.symbol]
                 else:
                     waiting.append((command, bar))
@@ -753,6 +828,10 @@ class BarGateway:
                     and buy.symbol in bars
                     and key[0] > self._decision_days[sell.order_id]
                     and key[1] > sell.as_of
+                    and (
+                        sell.order_id not in self._post_close_orders
+                        or all(self._post_close_bar(b) for b in bars.values())
+                    )
                 )
                 assert sell.exact_quantity is not None
                 quantity = Decimal(sell.exact_quantity)
@@ -864,7 +943,12 @@ class BarGateway:
                 if self._ready(command, bar.timestamp):
                     budget_key = (bar.symbol, bar.trading_date, bar.timestamp)
                     self._budgets[bar.symbol] = self._bar_budgets[budget_key]
-                    yield from self._match(command, bar)
+                    if command.order_id in self._post_close_orders and (
+                        not math.isfinite(bar.volume) or bar.volume <= 0
+                    ):
+                        yield self._cancel(command, bar.timestamp, "no fill at the bar")
+                    else:
+                        yield from self._match(command, bar)
                     self._bar_budgets[budget_key] = self._budgets[bar.symbol]
                 else:
                     waiting.append((command, bar))
@@ -913,7 +997,7 @@ class BarGateway:
                     and all(
                         c.order_id not in self._cancelled
                         and (c.type != "LIMIT" or c.price is not None)
-                        and (bar := self._bars.get(c.symbol)) is not None
+                        and (bar := self._decision_bar(c)) is not None
                         and bar.timestamp == c.as_of
                         for c in (source, candidate)
                     )
@@ -994,14 +1078,16 @@ class BarGateway:
                     reason="unsupported bar class",
                 )
             elif command.timing == "next_close":
-                decision_bar = self._bars.get(command.symbol)
-                if decision_bar is None or decision_bar.timestamp != command.as_of:
+                decision_bar = self._decision_bar(command)
+                if decision_bar is None:
                     self._terminal.add(command.order_id)
                     yield self._report(
                         command, ExecutionReportKind.REJECT, command.as_of, reason="no bar at as_of"
                     )
                 else:
                     self._decision_days[command.order_id] = decision_bar.trading_date
+                    if decision_bar.timestamp != command.as_of:
+                        self._post_close_orders.add(command.order_id)
                     self._held.append(command)
             elif command.timing == "next_open":
                 self._held.append(command)
@@ -1015,7 +1101,12 @@ class BarGateway:
                 else:
                     budget_key = (bar.symbol, bar.trading_date, bar.timestamp)
                     self._budgets[bar.symbol] = self._bar_budgets[budget_key]
-                    yield from self._match(command, bar)
+                    if command.order_id in self._post_close_orders and (
+                        not math.isfinite(bar.volume) or bar.volume <= 0
+                    ):
+                        yield self._cancel(command, bar.timestamp, "no fill at the bar")
+                    else:
+                        yield from self._match(command, bar)
                     self._bar_budgets[budget_key] = self._budgets[bar.symbol]
         if self._feed.ended:
             self._window_ended = True

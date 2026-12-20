@@ -126,3 +126,12 @@ symbol, a previous day, a later execution day, a positive finite `Decimal` close
 quantity. It returns signed notional and nonnegative commission as unrounded `Decimal` values, with
 adverse slippage applied to the close. The caller checks trading-calendar adjacency and owns sizing,
 market data, and accounting. This interface is independent of `NaiveBarGateway` session discovery.
+
+For daily `next_close` decisions made after the close, opt in with
+`post_close_time="15:00"` (local bar time) when constructing the gateway. The feed must
+already have supplied the actual close bar for that symbol and trading date, timestamped at
+that time; the decision must be later on the same local date. The next eligible real daily
+close supplies execution price and volume, and a zero-volume close cannot fill. No bar is
+fabricated. Without this setting the decision timestamp must equal the bar timestamp.
+After-close funding pairs are not supported. The feed must supply each actual trading-day
+close in order; the gateway does not provide a trading calendar.
