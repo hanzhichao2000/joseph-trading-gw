@@ -23,11 +23,13 @@ def test_registered_name_discovery_and_report_identity(monkeypatch):
     assert "gw-bar" not in discover_gateways()
     assert discover_cash_gateways()["CashBarGateway"] is CashBarGateway
     with pytest.raises(GatewayError, match="unknown gateway"):
-        open_session("gw-bar")
+        open_session("gw-bar", fill_timing="same_close")
     feed = Feed()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Costs())
+    session = open_session(
+        "NaiveBarGateway", feed=feed, cost_inputs=Costs(), fill_timing="same_close"
+    )
     feed.push(Bar())
-    session.submit(command(timing="same_close", quantity=2))
+    session.submit(command(quantity=2))
     reports = list(session.reports())
     assert reports
     assert {report.gateway_id for report in reports} == {"NaiveBarGateway"}
@@ -42,4 +44,10 @@ def test_session_rejects_overridden_gateway_identity(monkeypatch):
     )
     for gateway_id in ("gw-bar", "other"):
         with pytest.raises(GatewayError, match="NaiveBarGateway"):
-            open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Costs(), gateway_id=gateway_id)
+            open_session(
+                "NaiveBarGateway",
+                feed=Feed(),
+                cost_inputs=Costs(),
+                gateway_id=gateway_id,
+                fill_timing="same_close",
+            )

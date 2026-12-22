@@ -17,6 +17,7 @@ def test_each_sample_fill_uses_its_actual_clock_for_cost():
         feed,
         synthesis=FillSynthesisConfig(mode="sample", min_fills=10, max_fills=10, seed=42),
         cost_inputs=TimedCosts(),
+        fill_timing="next_open",
     )
     gateway.submit(command(quantity=10))
     list(gateway.poll())
@@ -41,7 +42,7 @@ def test_infeasible_sample_preserves_limit_and_warns_of_vwap():
 
     fills = run(
         FillSynthesisConfig(mode="sample", min_fills=3, max_fills=3, price_tolerance_bps=1),
-        order=command(timing="same_close", quantity=4, type="LIMIT", price=95),
+        order=command(quantity=4, type="LIMIT", price=95),
     )
     assert all(f.price <= 95 for f in fills)
     assert all(

@@ -10,7 +10,7 @@ def test_cut():
     outcomes = []
     for price in (100, 102):
         feed = Feed()
-        gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+        gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
         bar = Bar()
         feed.push(bar)
         list(gateway.poll())

@@ -8,7 +8,7 @@ from .test_placement import Bar, Feed, ZeroCosts, command
 
 def test_open_before_received():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     bar = Bar()
     feed.push(bar)
     list(gateway.poll())

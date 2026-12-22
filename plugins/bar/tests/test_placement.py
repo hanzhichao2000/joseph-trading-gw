@@ -67,7 +67,6 @@ def command(order_id="o", **changes):
         "offset": "OPEN",
         "type": "MARKET",
         "quantity": 8,
-        "timing": "next_open",
         "as_of": Bar().timestamp,
     }
     return OrderCommand(**(values | changes))
@@ -79,7 +78,7 @@ def kinds(reports):
 
 def test_feed_empty_is_not_window_end():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     feed.push(Bar())
     assert list(gateway.poll()) == []
     gateway.submit(command())
@@ -91,23 +90,22 @@ def test_feed_empty_is_not_window_end():
     assert list(gateway.poll()) == []
 
 
-def test_finalization_before_window_end():
+def test_window_end_cancels_held_order_without_finalization():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     feed.push(Bar())
     list(gateway.poll())
     gateway.submit(command())
-    list(gateway.poll())
-    gateway.submit(command("final", timing="same_close"))
+    assert kinds(list(gateway.poll())) == ["received"]
     feed.close()
     reports = list(gateway.poll())
-    assert kinds(reports) == ["received", "placed", "fill", "cancel"]
+    assert kinds(reports) == ["cancel"]
     assert reports[-1].reason == "window end"
 
 
 def test_next_session():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     gateway.submit(command())
     list(gateway.poll())
     next_bar = replace(
@@ -120,13 +118,17 @@ def test_next_session():
     assert reports[-1].venue_clock == next_bar.timestamp
 
 
-def test_missing_same_close_and_owner_cancel():
-    feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
-    gateway.submit(command(timing="same_close"))
+def test_missing_same_close():
+    gateway = BarGateway(Feed(), cost_inputs=ZeroCosts(), fill_timing="same_close")
+    gateway.submit(command())
     reports = list(gateway.poll())
     assert kinds(reports) == ["received", "reject"]
     assert reports[-1].reason == "no bar at as_of"
+
+
+def test_owner_cancel():
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     feed.push(Bar())
     list(gateway.poll())
     gateway.submit(command("held"))
@@ -142,7 +144,7 @@ def test_missing_same_close_and_owner_cancel():
 def test_queued_owner_cancel():
     feed = Feed()
     feed.push(Bar())
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     list(gateway.poll())
     gateway.submit(command())
     gateway.cancel("o")
@@ -153,12 +155,12 @@ def test_queued_owner_cancel():
 
 def test_a_cancellation_is_never_clocked_before_receipt():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     first = Bar()
     feed.push(first)
     list(gateway.poll())
     decided = first.timestamp + timedelta(minutes=5)
-    gateway.submit(command(timing="next_open", as_of=decided))
+    gateway.submit(command(as_of=decided))
     list(gateway.poll())
     gateway.cancel("o")
     reports = list(gateway.poll())
@@ -168,12 +170,12 @@ def test_a_cancellation_is_never_clocked_before_receipt():
 def test_a_cancelled_order_is_never_clocked_before_receipt_on_an_earlier_bar():
     """A bar older than the order's decision must not clock its cancellation."""
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     first = Bar()
     feed.push(first)
     list(gateway.poll())
     decided = first.timestamp + timedelta(minutes=15)
-    gateway.submit(command(timing="next_open", as_of=decided))
+    gateway.submit(command(as_of=decided))
     list(gateway.poll())
     gateway.cancel("o")
     feed.push(replace(Bar(), timestamp=decided - timedelta(minutes=5)))

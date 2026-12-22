@@ -23,14 +23,16 @@ def test_fee_policy_and_fill_agree(options, fee, price):
 
     from .test_placement import Bar, Feed
 
-    effective = validate_gateway_params("NaiveBarGateway", options)
+    effective = validate_gateway_params("NaiveBarGateway", options | {"fill_timing": "same_close"})
     assert effective["commission_bp"] == options.get("commission_bp")
     assert effective["commission_source"] == (
         "params" if "commission_bp" in options else "execution-costs"
     )
     assert effective["slippage_bp"] == options.get("slippage_bp", 0)
     feed = Feed()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Costs(), **options)
+    session = open_session(
+        "NaiveBarGateway", feed=feed, cost_inputs=Costs(), **options, fill_timing="same_close"
+    )
     bar = Bar()
     assert session.estimate_execution_price(side="BUY", price=bar.close) == pytest.approx(price)
     assert session.estimate_execution_price(side="SELL", price=bar.close) == pytest.approx(
@@ -49,7 +51,7 @@ def test_fee_policy_and_fill_agree(options, fee, price):
         == fee
     )
     assert list(session.reports()) == []
-    session.submit(command(timing="same_close", quantity=2))
+    session.submit(command(quantity=2))
     fills = [r for r in session.reports() if r.kind == "fill"]
     assert len(fills) == 1
     assert fills[0].price == pytest.approx(price)
@@ -114,18 +116,14 @@ def test_roll_closes_and_opens_are_charged_once_each(settings, fees):
             return Record(symbol, trading_day, at, close_rate=0.0005)
 
     feed = Feed()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings)
+    session = open_session(
+        "NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings, fill_timing="same_close"
+    )
     feed.push(Bar(symbol="FRONT", close=100))
     feed.push(Bar(symbol="NEXT", close=110))
     assert list(session.reports()) == []
-    session.submit(
-        command(
-            "exit", symbol="FRONT", timing="same_close", quantity=1, side="SELL", offset="CLOSE"
-        )
-    )
-    session.submit(
-        command("entry", symbol="NEXT", timing="same_close", quantity=1, after=("exit",))
-    )
+    session.submit(command("exit", symbol="FRONT", quantity=1, side="SELL", offset="CLOSE"))
+    session.submit(command("entry", symbol="NEXT", quantity=1, after=("exit",)))
     fills = [r for r in session.reports() if r.kind == "fill"]
     assert [r.order_id for r in fills] == ["exit", "entry"]
     assert [r.fee for r in fills] == fees
@@ -142,10 +140,16 @@ def test_explicit_zero_still_requires_eligible_cost_record():
             return None
 
     feed = Feed()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Missing(), commission_bp=0)
+    session = open_session(
+        "NaiveBarGateway",
+        feed=feed,
+        cost_inputs=Missing(),
+        commission_bp=0,
+        fill_timing="same_close",
+    )
     feed.push(Bar())
     assert list(session.reports()) == []
-    session.submit(command(timing="same_close", quantity=1))
+    session.submit(command(quantity=1))
     with pytest.raises(ValueError, match="missing or mismatched cost"):
         list(session.reports())
 
@@ -156,7 +160,14 @@ def test_conflicting_slippage_units_rejected():
     from .test_placement import Feed
 
     with pytest.raises(ValueError, match="one slippage unit"):
-        open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Costs(), slippage=0, slippage_bp=0)
+        open_session(
+            "NaiveBarGateway",
+            feed=Feed(),
+            cost_inputs=Costs(),
+            slippage=0,
+            slippage_bp=0,
+            fill_timing="same_close",
+        )
 
 
 def test_estimate_observes_synthetic_fee_precision():
@@ -171,6 +182,7 @@ def test_estimate_observes_synthetic_fee_precision():
         cost_inputs=Costs(),
         commission_bp=1,
         synthesis=FillSynthesisConfig(fee_decimals=3),
+        fill_timing="same_close",
     )
     bar = Bar()
     feed.push(bar)
@@ -182,15 +194,13 @@ def test_estimate_observes_synthetic_fee_precision():
         price=bar.close,
         quantity=1,
     )
-    session.submit(command(timing="same_close", quantity=1))
+    session.submit(command(quantity=1))
     (fill,) = [r for r in session.reports() if r.kind == "fill"]
     assert fill.fee == 0.105 == estimate
 
 
 def test_combined_rate_and_fixed_cost():
-    fills = run(
-        FillSynthesisConfig(), order=command(timing="same_close", quantity=2), costs=Costs()
-    )
+    fills = run(FillSynthesisConfig(), order=command(quantity=2), costs=Costs())
     assert fills[0].fee == 6.10
 
 
@@ -208,7 +218,7 @@ def test_opening_fee_estimate_matches_fill_without_side_effects(naive):
             return Record(symbol, trading_day, bar.timestamp.replace(tzinfo=UTC))
 
     actual = run(FillSynthesisConfig(), bar=bar, costs=Costs())[0]
-    gateway = BarGateway(feed, cost_inputs=AwareCosts())
+    gateway = BarGateway(feed, cost_inputs=AwareCosts(), fill_timing="same_close")
     estimate = gateway.estimate_opening_fee(
         symbol=bar.symbol,
         trading_day=bar.trading_date,
@@ -240,7 +250,7 @@ def test_close_overrides_and_fallbacks():
     ):
         fills = run(
             FillSynthesisConfig(),
-            order=command(timing="same_close", quantity=2, offset=offset),
+            order=command(quantity=2, offset=offset),
             costs=CloseCosts(close_rate=0.0005, close_fixed_per_lot=1, close_today_rate=0),
         )
         assert fills[0].fee == pytest.approx(expected)
@@ -288,7 +298,9 @@ def bound_session(resolver, *, rates=None, **settings):
             )
 
     feed = Feed()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings)
+    session = open_session(
+        "NaiveBarGateway", feed=feed, cost_inputs=Schedule(), **settings, fill_timing="same_close"
+    )
     assert session.bind_fill_economics(resolver) is True
     feed.push(Bar())
     assert list(session.reports()) == []
@@ -314,7 +326,7 @@ def test_bound_fill_uses_actual_quantity(offset, today, fee):
         return today
 
     session = bound_session(resolve, participation=0.2)
-    session.submit(command(timing="same_close", quantity=3, side="SELL", offset=offset))
+    session.submit(command(quantity=3, side="SELL", offset=offset))
     fills = [r for r in session.reports() if r.kind == "fill"]
     assert [(r.quantity, r.fee) for r in fills] == [(2, fee)]
     assert calls == [
@@ -350,7 +362,7 @@ def test_bound_fill_uses_actual_quantity(offset, today, fee):
 )
 def test_mixed_close_rounds_once_after_fallbacks_and_overrides(settings, fee):
     session = bound_session(lambda **kwargs: 1, **settings)
-    session.submit(command(timing="same_close", quantity=2, offset="CLOSE"))
+    session.submit(command(quantity=2, offset="CLOSE"))
     assert [r.fee for r in session.reports() if r.kind == "fill"] == [fee]
 
 
@@ -359,13 +371,13 @@ def test_synthetic_close_resolves_each_fill_after_owner_applies_previous_fill():
     session = bound_session(
         lambda **kwargs: 0 if not fees else 1, synthesis=FillSynthesisConfig(fills_per_bar=2)
     )
-    session.submit(command(timing="same_close", quantity=2, offset="CLOSE"))
+    session.submit(command(quantity=2, offset="CLOSE"))
     for report in session.reports():
         if report.kind == "fill":
             fees.append(report.fee)
     assert fees == [2, 20]
     assert session.bind_fill_economics(None)
-    session.submit(command("next", timing="same_close", quantity=2, offset="CLOSE"))
+    session.submit(command("next", quantity=2, offset="CLOSE"))
     assert [r.fee for r in session.reports() if r.kind == "fill"] == [2, 2]
 
 
@@ -380,7 +392,7 @@ def test_synthetic_close_resolves_each_fill_after_owner_applies_previous_fill():
 )
 def test_invalid_resolution_fails_before_fill(offset, bad):
     session = bound_session(lambda **kwargs: bad, commission_bp=0)
-    session.submit(command(timing="same_close", quantity=2, offset=offset))
+    session.submit(command(quantity=2, offset=offset))
     with pytest.raises(ValueError, match="close-today quantity"):
         for report in session.reports():
             assert report.kind != "fill"
@@ -391,4 +403,6 @@ def test_round_fees_requires_a_boolean(invalid):
     from joseph_trading_gw import validate_gateway_params
 
     with pytest.raises(ValueError, match="round_fees"):
-        validate_gateway_params("NaiveBarGateway", {"round_fees": invalid})
+        validate_gateway_params(
+            "NaiveBarGateway", {"round_fees": invalid, "fill_timing": "same_close"}
+        )

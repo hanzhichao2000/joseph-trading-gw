@@ -15,11 +15,13 @@ class Costs:
 
 def run(config, *, bar=None, order=None, costs=None):
     feed = Feed()
-    gateway = BarGateway(feed, synthesis=config, cost_inputs=costs or Costs())
+    gateway = BarGateway(
+        feed, synthesis=config, cost_inputs=costs or Costs(), fill_timing="same_close"
+    )
     bar = bar or Bar()
     feed.push(bar)
     list(gateway.poll())
-    gateway.submit(order or command(timing="same_close", quantity=4))
+    gateway.submit(order or command(quantity=4))
     return [r for r in gateway.poll() if r.kind == "fill"]
 
 
@@ -46,7 +48,7 @@ def test_sampling_is_seeded_and_bounded():
 
 def test_infeasible_constraints_are_visible_and_never_overfill():
     bar = replace(Bar(), volume=1)
-    order = command(timing="same_close", quantity=4, type="LIMIT", price=95)
+    order = command(quantity=4, type="LIMIT", price=95)
     fills = run(FillSynthesisConfig(fills_per_bar=2), bar=bar, order=order)
     assert sum(r.quantity for r in fills) <= 4
     assert all(r.synthetic.review_warning for r in fills)
@@ -67,7 +69,7 @@ def test_cross_day_costs_and_missing_cost_fail_closed():
         run(
             FillSynthesisConfig(),
             bar=bar,
-            order=command(timing="same_close", as_of=bar.timestamp, quantity=1),
+            order=command(as_of=bar.timestamp, quantity=1),
             costs=DayCosts(),
         )[0].fee
         == 0.02
@@ -93,7 +95,7 @@ def test_sample_draws_distinct_prices_within_vwap_tolerance():
 
 def test_default_synthesis_requires_admitted_costs():
     with pytest.raises(ValueError, match="cost"):
-        BarGateway(Feed())
+        BarGateway(Feed(), fill_timing="same_close")
 
 
 def test_sample_times_are_ordered_and_between_receipt_and_bar():
@@ -102,6 +104,7 @@ def test_sample_times_are_ordered_and_between_receipt_and_bar():
         feed,
         synthesis=FillSynthesisConfig(mode="sample", min_fills=4, max_fills=4, seed=42),
         cost_inputs=Costs(),
+        fill_timing="next_open",
     )
     order = command(quantity=4)
     gw.submit(order)
@@ -118,13 +121,13 @@ def test_sample_times_are_ordered_and_between_receipt_and_bar():
 
 def test_duplicate_order_id_cannot_fill_twice():
     feed = Feed()
-    gw = BarGateway(feed, cost_inputs=Costs())
+    gw = BarGateway(feed, cost_inputs=Costs(), fill_timing="same_close")
     feed.push(Bar())
     list(gw.poll())
-    gw.submit(command(timing="same_close", quantity=4))
+    gw.submit(command(quantity=4))
     list(gw.poll())
     with pytest.raises(ValueError, match="duplicate"):
-        gw.submit(command(timing="same_close", quantity=4))
+        gw.submit(command(quantity=4))
 
 
 def test_invalid_config_rejected():
@@ -142,9 +145,7 @@ def test_fee_rate_uses_notional_and_multiplier():
         def cost(self, symbol, trading_day, at):
             return CostRecord(symbol, trading_day, at, rate=0.001, multiplier=10)
 
-    fills = run(
-        FillSynthesisConfig(), order=command(timing="same_close", quantity=2), costs=RateCosts()
-    )
+    fills = run(FillSynthesisConfig(), order=command(quantity=2), costs=RateCosts())
     assert fills[0].fee == 2.10
 
 
@@ -163,7 +164,7 @@ def test_synthetic_reports_conserve_the_admitted_quantity(mode, count, quantity)
     config = FillSynthesisConfig(
         mode=mode, fills_per_bar=count, min_fills=count, max_fills=count, seed=17
     )
-    fills = run(config, order=command(timing="same_close", quantity=quantity))
+    fills = run(config, order=command(quantity=quantity))
     sizes = [f.quantity for f in fills]
     assert len(sizes) == count and min(sizes) > 0
     assert fsum(sizes) == quantity
@@ -183,7 +184,7 @@ def test_four_equal_fills_keep_per_report_half_cent_rounding():
         fills = run(
             config,
             costs=Schedule(),
-            order=command(timing="same_close", quantity=0.1, side=side, offset=offset),
+            order=command(quantity=0.1, side=side, offset=offset),
         )
         assert [(r.quantity, r.fee) for r in fills] == [(0.025, fee)] * 4
 
@@ -203,7 +204,7 @@ def test_equal_reports_at_half_cent_keep_the_same_fee(quantity, count, unit_fee,
     fills = run(
         FillSynthesisConfig(fills_per_bar=count),
         costs=Schedule(),
-        order=command(timing="same_close", quantity=quantity),
+        order=command(quantity=quantity),
     )
     assert [(f.quantity, f.fee) for f in fills] == [(size, 0.01)] * count
     assert fsum(f.quantity for f in fills) == quantity

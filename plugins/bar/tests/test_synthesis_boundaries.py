@@ -14,9 +14,7 @@ def test_zero_reference_rejected_before_generating_reports():
 
 def test_tiny_order_does_not_create_zero_sized_fills_or_overfill():
     quantity = 5e-324
-    fills = run(
-        FillSynthesisConfig(fills_per_bar=4), order=command(timing="same_close", quantity=quantity)
-    )
+    fills = run(FillSynthesisConfig(fills_per_bar=4), order=command(quantity=quantity))
     assert all(fill.quantity > 0 for fill in fills)
     assert sum(fill.quantity for fill in fills) <= quantity
 
@@ -30,11 +28,12 @@ def test_synthesis_shares_explicit_participation_budget(mode, participation, exp
         synthesis=FillSynthesisConfig(mode=mode),
         cost_inputs=ZeroCosts(),
         participation=participation,
+        fill_timing="same_close",
     )
     feed.push(Bar())
     list(gateway.poll())
     for order_id in ("first", "second"):
-        gateway.submit(command(order_id, timing="same_close", quantity=4))
+        gateway.submit(command(order_id, quantity=4))
     reports = list(gateway.poll())
     assert sum(r.quantity for r in reports if r.kind == "fill") == pytest.approx(expected)
     assert reports[-1].kind == "cancel"
@@ -48,10 +47,11 @@ def test_synthesis_applies_configured_slippage(mode):
         synthesis=FillSynthesisConfig(mode=mode, price_tolerance_bps=0),
         cost_inputs=ZeroCosts(),
         slippage=0.02,
+        fill_timing="same_close",
     )
     feed.push(Bar())
     list(gateway.poll())
-    gateway.submit(command(timing="same_close"))
+    gateway.submit(command())
     prices = [r.price for r in gateway.poll() if r.kind == "fill"]
     assert prices
     assert prices == pytest.approx([107.1] * len(prices))
@@ -61,11 +61,15 @@ def test_synthesis_applies_configured_slippage(mode):
 def test_synthesis_preserves_adverse_slippage_at_bar_edge(mode):
     feed = Feed()
     gateway = BarGateway(
-        feed, synthesis=FillSynthesisConfig(mode=mode), cost_inputs=ZeroCosts(), slippage=0.02
+        feed,
+        synthesis=FillSynthesisConfig(mode=mode),
+        cost_inputs=ZeroCosts(),
+        slippage=0.02,
+        fill_timing="same_close",
     )
     feed.push(replace(Bar(), high=105))
     list(gateway.poll())
-    gateway.submit(command(timing="same_close"))
+    gateway.submit(command())
     fills = [r for r in gateway.poll() if r.kind == "fill"]
     assert fills
     assert fills[0].price == pytest.approx(107.1)
@@ -81,10 +85,11 @@ def test_sampling_cannot_offset_configured_slippage():
         ),
         cost_inputs=ZeroCosts(),
         slippage=0.02,
+        fill_timing="same_close",
     )
     feed.push(Bar())
     list(gateway.poll())
-    gateway.submit(command(timing="same_close"))
+    gateway.submit(command())
     fills = [r for r in gateway.poll() if r.kind == "fill"]
     assert fills
     assert all(r.price >= 107.1 for r in fills)
@@ -96,8 +101,13 @@ def test_sampling_cannot_offset_configured_slippage():
 )
 def test_synthesis_does_not_fill_at_exchange_price_limit(mode, side, limits):
     feed = Feed()
-    gateway = BarGateway(feed, synthesis=FillSynthesisConfig(mode=mode), cost_inputs=ZeroCosts())
+    gateway = BarGateway(
+        feed,
+        synthesis=FillSynthesisConfig(mode=mode),
+        cost_inputs=ZeroCosts(),
+        fill_timing="same_close",
+    )
     feed.push(replace(Bar(), **limits))
     list(gateway.poll())
-    gateway.submit(command(timing="same_close", side=side))
+    gateway.submit(command(side=side))
     assert [r.kind.value for r in gateway.poll()] == ["received", "cancel"]

@@ -10,7 +10,7 @@ from .test_placement import Bar, Feed, ZeroCosts, command
 @pytest.mark.parametrize("days", [0, 1])
 def test_roll(days):
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     bar = Bar()
     feed.push(bar)
     list(gateway.poll())
@@ -30,7 +30,7 @@ def test_roll(days):
 
 def test_unfilled_dependency_does_not_wait():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     bar = Bar()
     feed.push(bar)
     list(gateway.poll())
@@ -50,7 +50,7 @@ def test_unfilled_dependency_does_not_wait():
 def test_roll_across_contracts_in_unfavourable_order():
     """The legs of a roll are two contracts. The opening leg's bar may be processed first."""
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     feed.push(Bar(symbol="NEW"))
     feed.push(Bar(symbol="OLD"))
     list(gateway.poll())
@@ -71,7 +71,7 @@ def test_roll_across_contracts_in_unfavourable_order():
 
 def test_a_dependency_chain_resolves_in_order():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     for symbol in ("A", "B", "C"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -96,7 +96,7 @@ def test_a_dependency_chain_resolves_in_order():
 def test_a_later_fill_does_not_satisfy_a_dependency():
     """A's bar is at 10:00; the leg it waits for fills at 11:00 in the same poll."""
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts())
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open")
     feed.push(Bar(symbol="A"))
     feed.push(Bar(symbol="B"))
     list(gateway.poll())
@@ -116,7 +116,7 @@ def test_a_later_fill_does_not_satisfy_a_dependency():
 def test_a_waiting_order_takes_the_budget_that_remains():
     """An order waiting on another order is not placed yet and holds no share of the budget."""
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), participation=0.1)
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), participation=0.1, fill_timing="next_open")
     feed.push(Bar(symbol="S", volume=10))
     feed.push(Bar(symbol="X", volume=10))
     list(gateway.poll())
