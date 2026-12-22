@@ -18,7 +18,6 @@ def command(order_id="one", after=()):
         offset="OPEN",
         type="MARKET",
         quantity=1,
-        timing="next_open",
         as_of=NOW,
         after=after,
     )

@@ -18,6 +18,7 @@ plugins/bar/tests/test_cost_time.py
 plugins/bar/tests/test_cut.py
 plugins/bar/tests/test_daily_close.py
 plugins/bar/tests/test_dependencies.py
+plugins/bar/tests/test_fill_configuration.py
 plugins/bar/tests/test_fill_rules.py
 plugins/bar/tests/test_fill_synthesis.py
 plugins/bar/tests/test_funding_pair.py

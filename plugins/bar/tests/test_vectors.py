@@ -13,7 +13,10 @@ def test_bar_004():
     vector = json.loads((Path(__file__).parent / "vectors/bar-004.json").read_text())
     feed = Feed()
     gateway = BarGateway(
-        feed, cost_inputs=ZeroCosts(), participation=float(vector["context"]["participation"])
+        feed,
+        cost_inputs=ZeroCosts(),
+        participation=float(vector["context"]["participation"]),
+        fill_timing="next_open",
     )
     reports = []
     order = vector["orders"][0]
@@ -39,7 +42,6 @@ def test_bar_004():
                     type=order["type"].upper(),
                     quantity=order["quantity"],
                     price=float(order["limit_price"]),
-                    timing="next_open",
                     as_of=datetime.fromisoformat(order["as_of"]),
                 )
             )

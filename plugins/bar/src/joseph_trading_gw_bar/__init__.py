@@ -91,8 +91,16 @@ class BarGateway:
             "participation",
             "round_fees",
             "post_close_time",
+            "fill_timing",
+            "bar_class",
         }:
             raise ValueError("unsupported bar gateway parameter")
+        fill_timing = params.get("fill_timing")
+        if fill_timing not in ("same_close", "next_open", "next_close"):
+            raise ValueError("fill_timing must be same_close, next_open or next_close")
+        bar_class = params.get("bar_class")
+        if bar_class not in (None, "daily", "minute"):
+            raise ValueError("unsupported bar class")
         if type(params.get("round_fees", True)) is not bool:
             raise ValueError("round_fees must be a boolean")
         commission = _rate(params["commission_bp"]) if "commission_bp" in params else None
@@ -113,6 +121,8 @@ class BarGateway:
             if parsed.strftime("%H:%M") != close_time:
                 raise ValueError("post_close_time must be HH:MM")
         return {
+            "fill_timing": fill_timing,
+            "bar_class": bar_class,
             **({"post_close_time": close_time} if "post_close_time" in params else {}),
             "commission_source": "execution-costs" if commission is None else "params",
             "commission_bp": None if commission is None else float(commission),
@@ -126,6 +136,7 @@ class BarGateway:
         self,
         feed: BarFeed,
         *,
+        fill_timing: str | None = None,
         gateway_id: str = "NaiveBarGateway",
         slippage: float | None = None,
         slippage_bp: float | None = None,
@@ -137,6 +148,9 @@ class BarGateway:
         bar_class: str | None = None,
         post_close_time: str | None = None,
     ) -> None:
+        if fill_timing not in ("same_close", "next_open", "next_close"):
+            raise ValueError("fill_timing must be same_close, next_open or next_close")
+        self._fill_timing = fill_timing
         if cost_inputs is None:
             raise ValueError("admitted cost inputs are required")
         if type(round_fees) is not bool:
@@ -157,6 +171,8 @@ class BarGateway:
         ):
             raise ValueError("slippage must be numeric and in [0, 1)")
         params = {
+            "fill_timing": fill_timing,
+            "bar_class": bar_class,
             "commission_bp": commission_bp,
             "slippage_bp": slippage_bp,
             "participation": participation,
@@ -306,7 +322,7 @@ class BarGateway:
         if not self._ready(command, clock):
             yield self._cancel(command, clock, "dependency unfilled")
             return
-        price = float(bar.close if command.timing in ("same_close", "next_close") else bar.open)
+        price = float(bar.close if self._fill_timing in ("same_close", "next_close") else bar.open)
         price = self.estimate_execution_price(side=command.side, price=price)
         unmarketable = (
             command.type == "LIMIT"
@@ -360,7 +376,7 @@ class BarGateway:
         if not self._ready(command, bar.timestamp):
             yield self._cancel(command, bar.timestamp, "dependency unfilled")
             return
-        price = float(bar.close if command.timing in ("same_close", "next_close") else bar.open)
+        price = float(bar.close if self._fill_timing in ("same_close", "next_close") else bar.open)
         price = self.estimate_execution_price(side="BUY", price=price)
         if (
             not math.isfinite(price)
@@ -544,7 +560,7 @@ class BarGateway:
         if not self._ready(command, bar.timestamp):
             yield self._cancel(command, bar.timestamp, "dependency unfilled")
             return
-        reference = bar.close if command.timing in ("same_close", "next_close") else bar.open
+        reference = bar.close if self._fill_timing in ("same_close", "next_close") else bar.open
         if not math.isfinite(reference) or reference <= 0:
             raise ValueError("invalid reference price")
         target = self.estimate_execution_price(side=command.side, price=reference)
@@ -770,7 +786,7 @@ class BarGateway:
                     command.symbol == bar.symbol
                     and command.as_of < bar.timestamp
                     and (
-                        command.timing != "next_close"
+                        self._fill_timing != "next_close"
                         or (
                             bar.trading_date > self._decision_days[command.order_id]
                             and (
@@ -987,7 +1003,7 @@ class BarGateway:
                     and source.side == "SELL"
                     and source.quantity is not None
                     and getattr(source, "exact_quantity", None) is not None
-                    and source.timing == candidate.timing == "next_close"
+                    and self._fill_timing == "next_close"
                     and source.as_of == candidate.as_of
                     and source.symbol != candidate.symbol
                     and not source.after
@@ -1069,7 +1085,7 @@ class BarGateway:
                 )
             elif command.order_id in self._cancelled:
                 yield self._cancel(command, self._now(command), "cancelled by the order owner")
-            elif command.timing == "next_close" and self._bar_class != "daily":
+            elif self._fill_timing == "next_close" and self._bar_class != "daily":
                 self._terminal.add(command.order_id)
                 yield self._report(
                     command,
@@ -1077,7 +1093,7 @@ class BarGateway:
                     command.as_of,
                     reason="unsupported bar class",
                 )
-            elif command.timing == "next_close":
+            elif self._fill_timing == "next_close":
                 decision_bar = self._decision_bar(command)
                 if decision_bar is None:
                     self._terminal.add(command.order_id)
@@ -1089,7 +1105,7 @@ class BarGateway:
                     if decision_bar.timestamp != command.as_of:
                         self._post_close_orders.add(command.order_id)
                     self._held.append(command)
-            elif command.timing == "next_open":
+            elif self._fill_timing == "next_open":
                 self._held.append(command)
             else:
                 bar = self._bars.get(command.symbol)

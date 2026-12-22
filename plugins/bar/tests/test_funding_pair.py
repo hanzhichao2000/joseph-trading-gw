@@ -22,15 +22,16 @@ def pair():
             offset="CLOSE",
             quantity=10,
             exact_quantity="10",
-            timing="next_close",
         ),
-        command("buy", symbol="B", quantity=None, funding_order_ids=("sell",), timing="next_close"),
+        command("buy", symbol="B", quantity=None, funding_order_ids=("sell",)),
     )
 
 
 def setup_pair(**settings):
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", **settings)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", **settings, fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -136,7 +137,7 @@ def test_sell_cost_failure_cancels_pair_without_fill(mismatch):
             return CostRecord(symbol, trading_day, at)
 
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=BadCosts(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=BadCosts(), bar_class="daily", fill_timing="next_close")
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -160,10 +161,8 @@ def test_sell_cost_failure_cancels_pair_without_fill(mismatch):
 
 
 def test_invalid_reference_rejected():
-    gateway = BarGateway(Feed(), cost_inputs=Costs(), bar_class="daily")
-    gateway.submit(
-        command("buy", quantity=None, funding_order_ids=("missing",), timing="next_close")
-    )
+    gateway = BarGateway(Feed(), cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
+    gateway.submit(command("buy", quantity=None, funding_order_ids=("missing",)))
     assert [r.kind.value for r in gateway.poll()] == ["received", "reject"]
 
 
@@ -199,7 +198,9 @@ def test_buy_failure_after_sell_is_reported_without_duplicate_sell():
 
 def test_slippage_makes_target_untradeable_before_sell():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", slippage=0.1)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", slippage=0.1, fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -213,7 +214,7 @@ def test_slippage_makes_target_untradeable_before_sell():
 
 def test_filled_independent_sell_reference_is_rejected_without_rewriting_fill():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -231,7 +232,9 @@ def test_filled_independent_sell_reference_is_rejected_without_rewriting_fill():
 
 def test_unfilled_partial_sell_cancels_both_legs():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", participation=0.5)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", participation=0.5, fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -247,7 +250,7 @@ def test_adjacent_exact_sell_quantities_retain_distinct_proceeds():
     results = []
     for exact in ("1186913.965087281795", "1186913.965087281796"):
         feed = Feed()
-        gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+        gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
         for symbol in ("A", "B"):
             feed.push(Bar(symbol=symbol))
         list(gateway.poll())
@@ -259,7 +262,6 @@ def test_adjacent_exact_sell_quantities_retain_distinct_proceeds():
                 offset="CLOSE",
                 quantity=float(exact),
                 exact_quantity=exact,
-                timing="next_close",
             )
         )
         gateway.submit(pair()[1])
@@ -288,7 +290,9 @@ def test_missing_buy_cost_after_sale_reports_buy_failure():
             return super().cost(symbol, trading_day, at) if symbol == "A" else None
 
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=SellOnlyCosts(), bar_class="daily")
+    gateway = BarGateway(
+        feed, cost_inputs=SellOnlyCosts(), bar_class="daily", fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -313,11 +317,7 @@ def test_consumed_sell_cannot_fund_another_buy():
     feed.push(later("B"))
     first = list(gateway.poll())
     assert [(r.order_id, r.kind.value) for r in first].count(("sell", "fill")) == 1
-    gateway.submit(
-        command(
-            "second", symbol="B", quantity=None, funding_order_ids=("sell",), timing="next_close"
-        )
-    )
+    gateway.submit(command("second", symbol="B", quantity=None, funding_order_ids=("sell",)))
     reports = list(gateway.poll())
     assert [(r.order_id, r.kind.value) for r in reports] == [
         ("second", "received"),
@@ -328,7 +328,7 @@ def test_consumed_sell_cannot_fund_another_buy():
 
 def test_cancelled_terminal_sell_cannot_be_funding_source():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -346,7 +346,7 @@ def test_cancelled_terminal_sell_cannot_be_funding_source():
 
 def test_exact_full_sale_funds_buy_without_residual():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -398,11 +398,13 @@ def test_ineligible_common_close_does_not_block_later_close(split, bad):
 
 def test_pair_uses_remaining_budget_without_starving_unrelated_order():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", participation=0.5)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", participation=0.5, fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
-    for order in (*pair(), command("other", symbol="A", quantity=5, timing="next_close")):
+    for order in (*pair(), command("other", symbol="A", quantity=5)):
         gateway.submit(order)
     list(gateway.poll())
     feed.push(later("A", volume=20))
@@ -431,14 +433,16 @@ def test_pair_uses_remaining_budget_without_starving_unrelated_order():
 
 def test_pair_does_not_starve_ready_deferred_order_on_same_bar():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", participation=0.5)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", participation=0.5, fill_timing="next_close"
+    )
     for symbol in ("A", "B", "C"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
     for order in (
         *pair(),
-        command("dependent", symbol="A", quantity=5, timing="next_close", after=("anchor",)),
-        command("anchor", symbol="C", quantity=1, timing="next_close"),
+        command("dependent", symbol="A", quantity=5, after=("anchor",)),
+        command("anchor", symbol="C", quantity=1),
     ):
         gateway.submit(order)
     list(gateway.poll())
@@ -473,13 +477,15 @@ def test_pair_does_not_starve_ready_deferred_order_on_same_bar():
 
 def test_deferred_order_after_pair_cannot_spend_pair_budget_again():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", participation=0.5)
+    gateway = BarGateway(
+        feed, cost_inputs=Costs(), bar_class="daily", participation=0.5, fill_timing="next_close"
+    )
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
     for order in (
         *pair(),
-        command("dependent", symbol="A", quantity=5, timing="next_close", after=("sell",)),
+        command("dependent", symbol="A", quantity=5, after=("sell",)),
     ):
         gateway.submit(order)
     list(gateway.poll())

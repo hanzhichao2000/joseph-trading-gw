@@ -17,23 +17,26 @@ for report in session.reports():
 The caller supplies the gateway name, construction inputs, command and report handler. The public
 contract is `contracts/trading-gateway-protocol.md` in the public documentation repository.
 
-The `joseph-trading-gw-bar` workspace plugin supplies `NaiveBarGateway` for bar-based execution. Its `same_close`
-timing fills at the decision bar's close (look-ahead-sensitive); `next_open` holds an order until
-the next eligible bar, including across a session boundary. Bars and window end are construction
-inputs via an owner-controlled feed: the owner pushes the bars of one moment together and polls
-after them; orders still held at the window end are cancelled with `window end`. Once window end
-has been processed, later submissions are cancelled with `window end` without execution.
+The `joseph-trading-gw-bar` workspace plugin supplies `NaiveBarGateway` for bar-based execution. Each
+session requires one explicit `fill_timing`: `same_close` fills at the order's `as_of` bar close,
+`next_open` holds an order until the next eligible bar, including across a session boundary, and
+`next_close` uses the following trading session's daily close. Order commands carry `as_of` and order
+intent, never a fill policy. Fill configuration does not set look-ahead metadata. `bar_class="daily"`
+enables `next_close`; other bar classes reject that policy at submission.
+Bars and window end are construction inputs via an owner-controlled feed: the owner pushes the bars
+of one moment together and polls after them; orders still held at the window end are cancelled with
+`window end`. Once window end has been processed, later submissions are cancelled without execution.
+Window end creates no finalization order or extra fill. The owner values and retains open positions
+and publishes their warning separately from unresolved-order cancellation.
 An order may name the orders that must fill first; it is placed only once they have filled at or
 before its own bar, and until then it is not placed and holds no share of the bar's participation
-budget. With the newer execution DTO, `bar_class="daily"` enables `next_close` on a later
-trading day; other bar classes reject that timing. Cash-budget buys use a single fill at the
+budget. Cash-budget buys use a single fill at the
 maximum affordable quantity in 1e-12 steps, including fees rounded half-up to cents; they cancel
 if participation cannot accommodate the full quantity. A daily `next_close` buy may instead name
 one full exact-quantity sell as its funding source; both decision bars and a jointly tradable later
 close are required. The sell executes first, and its net proceeds fund one buy fill. A failed buy
 after the sell is reported to the order owner, who retains responsibility for cash accounting.
 Duplicate funding claims, split sources, partial sells and synthetic amount fills are unsupported.
-The locked API version does not yet expose these shapes.
 
 `NaiveBarGateway` requires a `cost_inputs` object with `cost(symbol, trading_day, at)` and a
 `receipt` containing a `joseph_api.RevisionRecord`. The caller can associate that receipt with
@@ -90,7 +93,7 @@ as the feed and admitted cost inputs are supplied separately.
 ```python
 from joseph_trading_gw import open_session, validate_gateway_params
 
-params = {"commission_bp": 0, "slippage_bp": 2}
+params = {"fill_timing": "same_close", "commission_bp": 0, "slippage_bp": 2}
 effective = validate_gateway_params("NaiveBarGateway", params)
 session = open_session("NaiveBarGateway", feed=feed, cost_inputs=cost_inputs, **params)
 ```

@@ -6,7 +6,7 @@ from .test_placement import Bar, Feed, ZeroCosts, command
 
 def test_post_end_same_close_does_not_execute_or_consume_budget():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), participation=1)
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), participation=1, fill_timing="same_close")
     bar = Bar()
     feed.push(bar)
     list(gateway.poll())
@@ -14,7 +14,7 @@ def test_post_end_same_close_does_not_execute_or_consume_budget():
     assert list(gateway.poll()) == []
     key = (bar.symbol, bar.trading_date, bar.timestamp)
     budget = gateway._bar_budgets[key]
-    gateway.submit(command("late", timing="same_close"))
+    gateway.submit(command("late"))
     reports = list(gateway.poll())
     assert [(r.kind.value, r.reason) for r in reports] == [("cancel", "window end")]
     assert gateway._bar_budgets[key] == budget
@@ -23,7 +23,7 @@ def test_post_end_same_close_does_not_execute_or_consume_budget():
 
 def test_post_end_next_close_and_funding_orders_are_terminal():
     feed = Feed()
-    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily")
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="same_close")
     for symbol in ("A", "B"):
         feed.push(Bar(symbol=symbol))
     list(gateway.poll())
@@ -32,7 +32,7 @@ def test_post_end_next_close_and_funding_orders_are_terminal():
     sell, buy = pair()
     gateway.submit(sell)
     gateway.submit(buy)
-    gateway.submit(command("late", symbol="A", timing="next_close"))
+    gateway.submit(command("late", symbol="A"))
     reports = list(gateway.poll())
     assert [(r.order_id, r.kind.value, r.reason) for r in reports] == [
         ("sell", "cancel", "window end"),

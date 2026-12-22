@@ -26,6 +26,7 @@ def test_overnight_next_open_uses_bar_interval_trading_day_and_fill_fee():
         feed,
         cost_inputs=Costs(),
         synthesis=FillSynthesisConfig(mode="sample", min_fills=3, max_fills=3, seed=3),
+        fill_timing="next_open",
     )
     gw.submit(command(quantity=3, as_of=datetime(2026, 1, 1, 15)))
     list(gw.poll())
@@ -57,7 +58,7 @@ def test_sampling_at_limit_edge_stays_within_reference_tolerance(seed):
         FillSynthesisConfig(
             mode="sample", min_fills=3, max_fills=3, seed=seed, price_tolerance_bps=10
         ),
-        order=command(timing="same_close", quantity=4, type="LIMIT", price=104.90),
+        order=command(quantity=4, type="LIMIT", price=104.90),
     )
     assert all(104.895 <= f.price <= 104.90 for f in fills)
     assert all("reference_vwap" not in f.synthetic.unmet_constraints for f in fills)
@@ -80,7 +81,7 @@ def test_price_intersection_boundaries(seed, side, limit, lower, upper, infeasib
         FillSynthesisConfig(
             mode="sample", min_fills=3, max_fills=3, seed=seed, price_tolerance_bps=tolerance
         ),
-        order=command(timing="same_close", quantity=4, side=side, type="LIMIT", price=limit),
+        order=command(quantity=4, side=side, type="LIMIT", price=limit),
     )
     assert len(fills) == 3
     assert all(lower <= f.price <= upper for f in fills)
@@ -92,7 +93,10 @@ def test_price_intersection_boundaries(seed, side, limit, lower, upper, infeasib
 def test_missing_open_time_conservatively_uses_bar_timestamp():
     feed = Feed()
     gw = BarGateway(
-        feed, cost_inputs=ZeroCosts(), synthesis=FillSynthesisConfig(mode="sample", seed=2)
+        feed,
+        cost_inputs=ZeroCosts(),
+        synthesis=FillSynthesisConfig(mode="sample", seed=2),
+        fill_timing="same_close",
     )
     gw.submit(command())
     list(gw.poll())
