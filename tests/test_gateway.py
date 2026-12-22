@@ -234,3 +234,61 @@ def test_fill_economics_is_optional_for_plugins(setup):
     _, session = setup
     assert session.bind_fill_economics(lambda **kwargs: 0) is False
     assert session.bind_fill_economics(None) is False
+
+
+def test_estimation_snapshot_is_explicitly_unsupported(setup):
+    _, session = setup
+    with pytest.raises(GatewayError, match="estimation snapshot"):
+        session.snapshot_estimates(symbols=frozenset({"ABC"}), trading_day=NOW.date(), at=NOW)
+
+
+def test_estimation_snapshot_delegates_to_the_attached_plugin(setup):
+    plugin, session = setup
+
+    class Snapshot:
+        def estimate_price(self, side, mark):
+            return mark
+
+        def cost(self, symbol, at):
+            return symbol
+
+        def estimate_fee(self, config, at, price, quantity):
+            return 0.0
+
+    captured = {}
+
+    def create(**kwargs):
+        captured.update(kwargs)
+        return Snapshot()
+
+    plugin.snapshot_estimates = create
+    result = session.snapshot_estimates(symbols=frozenset({"ABC"}), trading_day=NOW.date(), at=NOW)
+
+    assert isinstance(result, joseph_trading_gw.EstimationSnapshot)
+    assert captured == {
+        "symbols": frozenset({"ABC"}),
+        "trading_day": NOW.date(),
+        "at": NOW,
+    }
+
+
+def test_snapshot_extension_preserves_legacy_session_protocol():
+    class LegacySession:
+        def submit(self, command):
+            pass
+
+        def cancel(self, order_id):
+            pass
+
+        def reports(self):
+            return iter(())
+
+        def bind_fill_economics(self, resolver):
+            return False
+
+        def estimate_opening_fee(self, **kwargs):
+            return None
+
+    legacy = LegacySession()
+    assert isinstance(legacy, GatewaySession)
+    assert not isinstance(legacy, joseph_trading_gw.EstimationSnapshotSession)

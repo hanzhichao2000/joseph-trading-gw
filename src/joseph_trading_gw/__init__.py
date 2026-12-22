@@ -7,6 +7,8 @@ from joseph_trading_gw.host import (
 )
 from joseph_trading_gw.protocols import (
     GATEWAY_ENTRY_POINT_GROUP,
+    EstimationSnapshot,
+    EstimationSnapshotSession,
     FillEconomicsResolver,
     GatewayPlugin,
     GatewaySession,
@@ -14,6 +16,8 @@ from joseph_trading_gw.protocols import (
 
 __all__ = [
     "GATEWAY_ENTRY_POINT_GROUP",
+    "EstimationSnapshot",
+    "EstimationSnapshotSession",
     "FillEconomicsResolver",
     "GatewayError",
     "GatewayPlugin",
