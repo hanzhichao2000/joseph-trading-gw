@@ -34,10 +34,20 @@ def snapshot_for(session, bar):
     )
 
 
+def snapshot_session(name, feed, cost_inputs, **options):
+    return open_session(
+        name,
+        feed=feed,
+        cost_inputs=cost_inputs,
+        fill_timing="same_close",
+        **options,
+    )
+
+
 def test_snapshot_matches_live_prices_and_continuous_fees():
     feed = Feed()
     costs = ChangingCosts()
-    session = open_session(
+    session = snapshot_session(
         "NaiveBarGateway",
         feed=feed,
         cost_inputs=costs,
@@ -70,7 +80,7 @@ def test_snapshot_matches_live_prices_and_continuous_fees():
 def test_snapshot_freezes_unseen_parameters_and_new_decision_refreshes():
     feed = Feed()
     costs = ChangingCosts()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
+    session = snapshot_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
     bar = Bar()
     snapshot = snapshot_for(session, bar)
     config = snapshot.cost(bar.symbol, bar.timestamp)
@@ -92,7 +102,7 @@ def test_snapshot_has_no_live_authority_references():
 
     feed = Feed()
     costs = ChangingCosts()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
+    session = snapshot_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
     snapshot = snapshot_for(session, Bar())
     forbidden = (session, session._plugin, costs)
 
@@ -107,7 +117,7 @@ def test_snapshot_has_no_live_authority_references():
 def test_snapshot_rejects_out_of_scope_and_invalid_costs():
     feed = Feed()
     costs = ChangingCosts()
-    session = open_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
+    session = snapshot_session("NaiveBarGateway", feed=feed, cost_inputs=costs)
     bar = Bar()
     snapshot = snapshot_for(session, bar)
     config = snapshot.cost(bar.symbol, bar.timestamp)
@@ -128,7 +138,7 @@ def test_snapshot_rejects_out_of_scope_and_invalid_costs():
         def cost(self, symbol, trading_day, at):
             return None
 
-    missing_session = open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Missing())
+    missing_session = snapshot_session("NaiveBarGateway", feed=Feed(), cost_inputs=Missing())
     with pytest.raises(ValueError, match="missing or mismatched"):
         snapshot_for(missing_session, bar)
 
@@ -136,7 +146,7 @@ def test_snapshot_rejects_out_of_scope_and_invalid_costs():
         def cost(self, symbol, trading_day, at):
             return Record(symbol, trading_day, at + timedelta(seconds=1))
 
-    future_session = open_session("NaiveBarGateway", feed=Feed(), cost_inputs=Future())
+    future_session = snapshot_session("NaiveBarGateway", feed=Feed(), cost_inputs=Future())
     with pytest.raises(ValueError, match="not yet known"):
         snapshot_for(future_session, bar)
 
@@ -145,7 +155,7 @@ def test_snapshot_freezes_decimal_context_for_unseen_fractional_quantities():
     from decimal import ROUND_DOWN, ROUND_HALF_UP, getcontext
 
     feed = Feed()
-    session = open_session(
+    session = snapshot_session(
         "NaiveBarGateway", feed=feed, cost_inputs=ChangingCosts(), round_fees=False
     )
     bar = Bar()
@@ -195,7 +205,7 @@ def test_snapshot_freezes_traps_exponent_range_and_clamp():
     from decimal import Inexact, Overflow, Underflow, getcontext
 
     feed = Feed()
-    session = open_session(
+    session = snapshot_session(
         "NaiveBarGateway", feed=feed, cost_inputs=ChangingCosts(), round_fees=False
     )
     bar = Bar()
