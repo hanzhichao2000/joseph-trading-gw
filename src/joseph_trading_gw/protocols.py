@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from datetime import date, datetime
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from joseph_api.execution import ExecutionReport, OrderCommand
 
@@ -20,6 +20,15 @@ class FillEconomicsResolver(Protocol):
         quantity: float,
         multiplier: float,
     ) -> float: ...
+
+
+@runtime_checkable
+class EstimationSnapshot(Protocol):
+    def estimate_price(self, side: str, mark: float) -> float: ...
+
+    def cost(self, symbol: str, at: datetime) -> Any: ...
+
+    def estimate_fee(self, config: Any, at: datetime, price: float, quantity: float) -> float: ...
 
 
 @runtime_checkable
@@ -46,3 +55,10 @@ class GatewaySession(Protocol):
     def estimate_opening_fee(
         self, *, symbol: str, trading_day: date, at: datetime, price: float, quantity: float
     ) -> float | None: ...
+
+
+@runtime_checkable
+class EstimationSnapshotSession(GatewaySession, Protocol):
+    def snapshot_estimates(
+        self, *, symbols: frozenset[str], trading_day: date, at: datetime
+    ) -> EstimationSnapshot: ...

@@ -118,6 +118,21 @@ back to the mark for plugins without a price estimator. Pass this adjusted estim
 rate and precision as a single fill. Actual split fills can differ through per-fill rounding.
 Only the fee on a fill is a charge.
 
+A plugin may also support `session.snapshot_estimates(symbols=..., trading_day=..., at=...)`.
+The returned read-only snapshot freezes that decision's price and fee inputs, including the Decimal
+precision and rounding context, and computes the same prices and continuous-quantity fees as live
+estimation without retaining the owner, day context, session, or plugin. Use a new snapshot for a new decision. A session whose plugin lacks this
+optional operation raises `GatewayError` when a snapshot is requested.
+
+```python
+snapshot = session.snapshot_estimates(
+    symbols=frozenset({"ABC"}), trading_day=trading_day, at=at
+)
+price = snapshot.estimate_price("BUY", mark)
+config = snapshot.cost("ABC", at)
+fee = snapshot.estimate_fee(config, at, price, quantity)
+```
+
 ### Cash quotes
 
 For offline daily cash-instrument quotes, call `joseph_trading_gw.discover_cash_gateways()`

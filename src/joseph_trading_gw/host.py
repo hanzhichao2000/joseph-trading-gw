@@ -7,6 +7,7 @@ from joseph_api.execution import ExecutionReport, OrderCommand
 
 from joseph_trading_gw.protocols import (
     GATEWAY_ENTRY_POINT_GROUP,
+    EstimationSnapshot,
     FillEconomicsResolver,
     GatewayPlugin,
     GatewaySession,
@@ -111,6 +112,17 @@ class _Session:
             symbol=symbol, trading_day=trading_day, at=at, price=price, quantity=quantity
         )
         return float(result) if result is not None else None
+
+    def snapshot_estimates(
+        self, *, symbols: frozenset[str], trading_day: date, at: datetime
+    ) -> EstimationSnapshot:
+        snapshot = getattr(self._plugin, "snapshot_estimates", None)
+        if not callable(snapshot):
+            raise GatewayError("estimation snapshot is unsupported by this gateway")
+        result = snapshot(symbols=symbols, trading_day=trading_day, at=at)
+        if not isinstance(result, EstimationSnapshot):
+            raise GatewayError("gateway returned an invalid estimation snapshot")
+        return result
 
     def reports(self) -> Iterator[ExecutionReport]:
         for report in self._plugin.poll():

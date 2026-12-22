@@ -5,13 +5,20 @@ import math
 import random
 from collections.abc import Iterator
 from datetime import date, datetime, time
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_FLOOR, Decimal, getcontext, localcontext
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from joseph_api import RevisionRecord
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
 from .cash import _rate
+from .estimation import (
+    BarEstimationSnapshot,
+    FrozenCostRecord,
+    price_with_slippage,
+    raw_fee,
+    rounded_fee,
+)
 from .fill_synthesis import FillSynthesisConfig, split_quantities
 
 if TYPE_CHECKING:
@@ -301,12 +308,12 @@ class BarGateway:
 
     def estimate_execution_price(self, *, side: str, price: float) -> float:
         """Apply adverse slippage to a raw mark, before matching limits and availability."""
-        if side not in ("BUY", "SELL"):
-            raise ValueError("invalid side")
-        if self._daily_slippage is not None:
-            adjustment = self._daily_slippage if side == "BUY" else -self._daily_slippage
-            return float(Decimal(str(price)) * (1 + adjustment))
-        return price * (1 + self._slippage if side == "BUY" else 1 - self._slippage)
+        return price_with_slippage(
+            side=side,
+            price=price,
+            slippage=self._slippage,
+            daily_slippage=self._daily_slippage,
+        )
 
     def _match(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
         if command.order_id in self._post_close_orders:
@@ -465,6 +472,45 @@ class BarGateway:
             )
         )
 
+    def snapshot_estimates(
+        self, *, symbols: frozenset[str], trading_day: date, at: datetime
+    ) -> BarEstimationSnapshot:
+        records = {}
+        for symbol in sorted(symbols):
+            record = self._cost_inputs.cost(symbol, trading_day, at)
+            if record is None or record.symbol != symbol or record.trading_date != trading_day:
+                raise ValueError("missing or mismatched cost input")
+            if record.known_at > self._cost_at(record, at):
+                raise ValueError("cost input is not yet known")
+            records[symbol] = FrozenCostRecord(
+                symbol=record.symbol,
+                trading_date=record.trading_date,
+                known_at=record.known_at,
+                rate=record.rate,
+                fixed_per_lot=record.fixed_per_lot,
+                multiplier=record.multiplier,
+                close_rate=record.close_rate,
+                close_today_rate=record.close_today_rate,
+                close_fixed_per_lot=record.close_fixed_per_lot,
+                close_today_fixed_per_lot=record.close_today_fixed_per_lot,
+            )
+        return BarEstimationSnapshot(
+            trading_day=trading_day,
+            at=at,
+            costs=records,
+            slippage=self._slippage,
+            daily_slippage=self._daily_slippage,
+            commission_rate=self._commission_rate,
+            round_fees=self._round_fees,
+            synthesis=self._synthesis or FillSynthesisConfig(),
+            precision=getcontext().prec,
+            rounding=getcontext().rounding,
+            traps=dict(getcontext().traps),
+            emin=getcontext().Emin,
+            emax=getcontext().Emax,
+            clamp=getcontext().clamp,
+        )
+
     def _raw_fee(
         self,
         rate: float,
@@ -473,19 +519,17 @@ class BarGateway:
         price: float,
         quantity: float | Decimal,
     ) -> Decimal:
-        values = [Decimal(str(value)) for value in (rate, fixed, multiplier)]
-        if any(not value.is_finite() or value < 0 for value in values) or values[2] == 0:
-            raise ValueError("invalid cost input")
-        # An explicit all-in rate replaces both historical fee components on every leg.
-        # Keep the contract multiplier and the admitted record's eligibility checks.
-        if self._commission_rate is not None:
-            values[0], values[1] = self._commission_rate, Decimal(0)
-        return Decimal(str(quantity)) * (Decimal(str(price)) * values[2] * values[0] + values[1])
+        return raw_fee(
+            rate=rate,
+            fixed=fixed,
+            multiplier=multiplier,
+            price=price,
+            quantity=quantity,
+            commission_rate=self._commission_rate,
+        )
 
     def _round_fee(self, raw: Decimal, config: FillSynthesisConfig) -> Decimal:
-        if not self._round_fees:
-            return raw
-        return raw.quantize(Decimal(1).scaleb(-config.fee_decimals), rounding=config.fee_rounding)
+        return rounded_fee(raw, round_fees=self._round_fees, config=config)
 
     def _today_quantity(
         self, command: OrderCommand, day: date, quantity: Decimal, multiplier: float
