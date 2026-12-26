@@ -22,7 +22,11 @@ session requires one explicit `fill_timing`: `same_close` fills at the order's `
 `next_open` holds an order until the next eligible bar, including across a session boundary, and
 `next_close` uses the following trading session's daily close. Order commands carry `as_of` and order
 intent, never a fill policy. Fill configuration does not set look-ahead metadata. `bar_class="daily"`
-enables `next_close`; other bar classes reject that policy at submission.
+enables `next_close`; other bar classes reject that policy at submission. Daily `next_open`
+rejects positive participation limits because a daily bar does not establish opening volume.
+An unlimited daily `next_open` session requires an `open_time` before the bar timestamp.
+The gateway uses that opening time for fills and fees, and only orders received before the
+opening are eligible. Amount orders, funding pairs and fill synthesis are unsupported in this mode.
 Bars and window end are construction inputs via an owner-controlled feed: the owner pushes the bars
 of one moment together and polls after them; orders still held at the window end are cancelled with
 `window end`. Once window end has been processed, later submissions are cancelled without execution.
