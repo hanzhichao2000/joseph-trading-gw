@@ -53,3 +53,93 @@ def test_same_close_session_policy_fills_without_command_timing() -> None:
         ("placed", None),
         ("fill", 105.0),
     ]
+
+
+def test_daily_next_open_rejects_participation_without_opening_volume() -> None:
+    params = {"fill_timing": "next_open", "bar_class": "daily", "participation": 0.5}
+    with pytest.raises(ValueError, match="opening volume"):
+        BarGateway.validate_params(params)
+    with pytest.raises(ValueError, match="opening volume"):
+        BarGateway(Feed(), cost_inputs=ZeroCosts(), **params)
+
+
+def test_daily_next_open_requires_real_open_clock() -> None:
+    feed = Feed()
+    session = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open", bar_class="daily")
+    feed.push(Bar(timestamp=datetime(2026, 1, 2, 15)))
+    with pytest.raises(ValueError, match="open_time"):
+        list(session.poll())
+
+
+def test_daily_open_uses_open_time_and_does_not_backfill_intraday_orders() -> None:
+    from datetime import date
+
+    from .test_placement import command as order
+
+    class Costs(ZeroCosts):
+        def cost(self, symbol, trading_day, at):
+            assert at == datetime(2026, 1, 2, 9, 30)
+            return super().cost(symbol, trading_day, at)
+
+    feed = Feed()
+    session = BarGateway(feed, cost_inputs=Costs(), fill_timing="next_open", bar_class="daily")
+    session.submit(order(as_of=datetime(2026, 1, 1, 15)))
+    list(session.poll())
+    feed.push(
+        Bar(
+            timestamp=datetime(2026, 1, 2, 15),
+            trading_date=date(2026, 1, 2),
+            open_time=datetime(2026, 1, 2, 9, 30),
+            volume=100,
+        )
+    )
+    reports = list(session.poll())
+    fill = next(r for r in reports if r.kind.value == "fill")
+    assert (fill.venue_clock, fill.price, fill.quantity) == (datetime(2026, 1, 2, 9, 30), 100, 8)
+    session.submit(order("late", as_of=datetime(2026, 1, 2, 12)))
+    received = list(session.poll())
+    assert received[0].venue_clock == datetime(2026, 1, 2, 15)
+    feed.close()
+    assert all(r.kind.value != "fill" for r in session.poll())
+
+
+def test_daily_open_rejects_unsupported_synthesis() -> None:
+    from joseph_trading_gw_bar import FillSynthesisConfig
+
+    with pytest.raises(ValueError, match="synthesis"):
+        BarGateway(
+            Feed(),
+            cost_inputs=ZeroCosts(),
+            fill_timing="next_open",
+            bar_class="daily",
+            synthesis=FillSynthesisConfig(),
+        )
+
+
+def test_daily_open_does_not_fill_intraday_order_on_same_bar() -> None:
+    from datetime import date
+
+    from .test_placement import command as order
+
+    feed = Feed()
+    session = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open", bar_class="daily")
+    session.submit(order(as_of=datetime(2026, 1, 2, 12)))
+    list(session.poll())
+    feed.push(
+        Bar(
+            timestamp=datetime(2026, 1, 2, 15),
+            trading_date=date(2026, 1, 2),
+            open_time=datetime(2026, 1, 2, 9, 30),
+        )
+    )
+    assert all(report.kind.value != "fill" for report in session.poll())
+    feed.push(
+        Bar(
+            timestamp=datetime(2026, 1, 3, 15),
+            trading_date=date(2026, 1, 3),
+            open_time=datetime(2026, 1, 3, 9, 30),
+        )
+    )
+    fills = [report for report in session.poll() if report.kind.value == "fill"]
+    assert len(fills) == 1
+    assert fills[0].venue_clock == datetime(2026, 1, 3, 9, 30)

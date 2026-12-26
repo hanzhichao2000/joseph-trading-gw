@@ -117,6 +117,8 @@ class BarGateway:
             isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 <= cap <= 1
         ):
             raise ValueError("participation must be numeric and in [0, 1]")
+        if bar_class == "daily" and fill_timing == "next_open" and cap is not None and cap > 0:
+            raise ValueError("daily next_open participation requires trustworthy opening volume")
         close_time = params.get("post_close_time")
         if close_time is not None:
             if not isinstance(close_time, str) or len(close_time) != 5:
@@ -163,6 +165,8 @@ class BarGateway:
         if type(round_fees) is not bool:
             raise ValueError("round_fees must be a boolean")
         self._round_fees = round_fees
+        if bar_class == "daily" and fill_timing == "next_open" and synthesis is not None:
+            raise ValueError("daily next_open does not support fill synthesis")
         self._synthesis = synthesis
         self._bar_class = bar_class
         self._cost_inputs = cost_inputs
@@ -199,6 +203,7 @@ class BarGateway:
             None if commission_bp is None else _rate(commission_bp) / Decimal(10000)
         )
         self._participation = participation
+        self._submitted_at: dict[str, datetime] = {}
         self._queued: list[OrderCommand] = []
         self._held: list[OrderCommand] = []
         self._bars: dict[str, BarLike] = {}
@@ -226,6 +231,14 @@ class BarGateway:
     def submit(self, command: OrderCommand) -> None:
         if command.order_id in self._seen:
             raise ValueError("duplicate order id")
+        if (
+            self._bar_class == "daily"
+            and self._fill_timing == "next_open"
+            and (command.quantity is None or getattr(command, "funding_order_ids", None))
+        ):
+            raise ValueError("daily next_open does not support amount orders or funding pairs")
+        if self._bar_class == "daily" and self._fill_timing == "next_open":
+            self._submitted_at[command.order_id] = self._now(command)
         self._seen.add(command.order_id)
         self._queued.append(command)
 
@@ -315,6 +328,13 @@ class BarGateway:
             daily_slippage=self._daily_slippage,
         )
 
+    def _match_clock(self, bar: BarLike) -> datetime:
+        if self._bar_class == "daily" and self._fill_timing == "next_open":
+            opening = getattr(bar, "open_time", None)
+            assert isinstance(opening, datetime)
+            return opening
+        return bar.timestamp
+
     def _match(self, command: OrderCommand, bar: BarLike) -> Iterator[ExecutionReport]:
         if command.order_id in self._post_close_orders:
             self._budgets[bar.symbol] = min(self._budgets[bar.symbol], bar.volume)
@@ -325,7 +345,7 @@ class BarGateway:
         if self._synthesis is not None:
             yield from self._match_synthetic(command, bar)
             return
-        clock = bar.timestamp
+        clock = self._match_clock(bar)
         if not self._ready(command, clock):
             yield self._cancel(command, clock, "dependency unfilled")
             return
@@ -380,7 +400,7 @@ class BarGateway:
     def _match_cash_budget(
         self, command: OrderCommand, bar: BarLike, cash_budget: Decimal | None = None
     ) -> Iterator[ExecutionReport]:
-        if not self._ready(command, bar.timestamp):
+        if not self._ready(command, self._match_clock(bar)):
             yield self._cancel(command, bar.timestamp, "dependency unfilled")
             return
         price = float(bar.close if self._fill_timing in ("same_close", "next_close") else bar.open)
@@ -601,7 +621,7 @@ class BarGateway:
         config = self._synthesis
         costs = self._cost_inputs
         assert config is not None and costs is not None
-        if not self._ready(command, bar.timestamp):
+        if not self._ready(command, self._match_clock(bar)):
             yield self._cancel(command, bar.timestamp, "dependency unfilled")
             return
         reference = bar.close if self._fill_timing in ("same_close", "next_close") else bar.open
@@ -794,6 +814,12 @@ class BarGateway:
         while (bar := self._feed.fetch()) is not None:
             incoming.append(bar)
         for bar in incoming:
+            if self._bar_class == "daily" and self._fill_timing == "next_open":
+                opening = getattr(bar, "open_time", None)
+                if opening is None or opening >= bar.timestamp:
+                    raise ValueError(
+                        "daily next_open requires an open_time before the bar timestamp"
+                    )
             self._latest = bar.timestamp
             self._bars[bar.symbol] = bar
             self._budgets[bar.symbol] = (
@@ -828,7 +854,8 @@ class BarGateway:
                     yield self._cancel(command, self._now(command), "cancelled by the order owner")
                 elif (
                     command.symbol == bar.symbol
-                    and command.as_of < bar.timestamp
+                    and self._submitted_at.get(command.order_id, command.as_of)
+                    < self._match_clock(bar)
                     and (
                         self._fill_timing != "next_close"
                         or (
@@ -840,7 +867,7 @@ class BarGateway:
                         )
                     )
                 ):
-                    if self._ready(command, bar.timestamp):
+                    if self._ready(command, self._match_clock(bar)):
                         if command.order_id in self._post_close_orders and (
                             not math.isfinite(bar.volume) or bar.volume <= 0
                         ):
@@ -856,7 +883,7 @@ class BarGateway:
         while deferred:
             waiting = []
             for command, bar in deferred:
-                if self._ready(command, bar.timestamp):
+                if self._ready(command, self._match_clock(bar)):
                     budget_key = (bar.symbol, bar.trading_date, bar.timestamp)
                     self._budgets[bar.symbol] = self._bar_budgets[budget_key]
                     if command.order_id in self._post_close_orders and (
@@ -1000,7 +1027,7 @@ class BarGateway:
         while deferred:
             waiting = []
             for command, bar in deferred:
-                if self._ready(command, bar.timestamp):
+                if self._ready(command, self._match_clock(bar)):
                     budget_key = (bar.symbol, bar.trading_date, bar.timestamp)
                     self._budgets[bar.symbol] = self._bar_budgets[budget_key]
                     if command.order_id in self._post_close_orders and (
@@ -1077,7 +1104,11 @@ class BarGateway:
                 self._held.remove(pending_buy)
                 yield self._cancel(pending_buy, self._now(pending_buy), "invalid funding pair")
         for command in queued:
-            yield self._report(command, ExecutionReportKind.RECEIVED, command.as_of)
+            yield self._report(
+                command,
+                ExecutionReportKind.RECEIVED,
+                self._submitted_at.get(command.order_id, command.as_of),
+            )
             if (
                 command.order_id in invalid_sources
                 or command.order_id in conflicting_buys
