@@ -37,11 +37,13 @@ Keep internal roadmap and tracker details out of public documentation and exampl
 
 ## Dependencies and releases
 
-Joseph dependencies are pinned to a full commit SHA, never to a branch or a version range: of a
-released upstream tag, or, until the owner confirms the formal review (the dev phase), of a commit
-on the upstream's `main` whose `main` CI is green. Pin `joseph-api` in `pyproject.toml` to its
-released tag's commit or, in the dev phase, to such a `main` commit, recording the SHA and the
-upstream pull request. In the dev phase no version bump, tag or Release is produced. The
+Downstream repositories declare Joseph dependencies by release tag string
+`pkg @ git+<url>@vX.Y.Z`, the same string per upstream within a train's verified combination,
+with the resolved full commit SHA in the consumer's `uv.lock`; `@main` only after confirming
+against the upstream's remote that it has no tags; before the owner confirms the formal review
+the weekly train runs and every release is a patch, and a patch carrying a breaking change is
+marked BREAKING in its release pull request and Release notes; a repository not yet released
+under this rule may keep its existing declaration until its next release or re-pin. The
 dependency policy is the `jeco-dependency-versioning` skill in `joseph-dev`. Declare third-party
 dependencies with `>=` lower bounds; exact versions live in `uv.lock`. Regenerate it in the same
 change as a dependency edit.
@@ -50,7 +52,8 @@ A release is one `release/vX.Y.Z` pull request from `main` carrying the version 
 re-pin. After it merges and main CI is green on the merge commit, place the annotated `vX.Y.Z`
 tag on that commit and create the release with changes, resolved dependency SHAs and CI run.
 Bump patch when the API is unchanged, minor for backward-compatible additions, and major for a
-breaking change or large rewrite. Never push a version bump to main directly.
+breaking change or large rewrite. Before the formal review every release bumps the patch level
+regardless of content. Never push a version bump to main directly.
 
 ## Public contributions
 
