@@ -150,13 +150,16 @@ def test_unlimited_daily_opening_point_contract() -> None:
 
     params = {"fill_timing": "next_open", "bar_class": "daily"}
     assert BarGateway.validate_params(params)["requires_opening_points"] is True
-    assert "requires_opening_points" not in BarGateway.validate_params({**params, "participation": 0})
+    assert "requires_opening_points" not in BarGateway.validate_params(
+        {**params, "participation": 0}
+    )
     with pytest.raises(ValueError, match="unsupported"):
         BarGateway.validate_params({**params, "requires_opening_points": True})
     opening = datetime(2026, 1, 2, 9, 30)
     feed = Feed()
     session = BarGateway(feed, cost_inputs=ZeroCosts(), **params)
     from .test_placement import command as order
+
     session.submit(order(as_of=opening - timedelta(days=1)))
     list(session.poll())
     point = Bar(timestamp=opening, open_time=opening, high=100, low=100, close=100, volume=0)
@@ -170,5 +173,18 @@ def test_unmarked_equal_time_point_rejected() -> None:
     feed = Feed()
     session = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open", bar_class="daily")
     feed.push(Bar(timestamp=opening, open_time=opening, high=100, low=100, close=100, volume=0))
+    with pytest.raises(ValueError, match="open_time"):
+        list(session.poll())
+
+
+def test_marked_opening_point_with_earlier_open_time_is_rejected() -> None:
+    from datetime import timedelta
+
+    timestamp = datetime(2026, 1, 2, 15)
+    point = Bar(timestamp=timestamp, open_time=timestamp - timedelta(hours=5))
+    point.is_opening_point = True
+    feed = Feed()
+    feed.push(point)
+    session = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open", bar_class="daily")
     with pytest.raises(ValueError, match="open_time"):
         list(session.poll())
