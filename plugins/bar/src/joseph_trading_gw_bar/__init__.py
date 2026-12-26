@@ -138,6 +138,13 @@ class BarGateway:
             "slippage_source": "params" if "slippage_bp" in params else "default",
             "slippage_bp": float(slip),
             "participation": cap,
+            **(
+                {"accepts_opening_points": True}
+                if bar_class == "daily"
+                and fill_timing == "next_open"
+                and "participation" not in params
+                else {}
+            ),
             **({"round_fees": params["round_fees"]} if "round_fees" in params else {}),
         }
 
@@ -835,7 +842,17 @@ class BarGateway:
         for bar in incoming:
             if self._bar_class == "daily" and self._fill_timing == "next_open":
                 opening = getattr(bar, "open_time", None)
-                if opening is None or opening >= bar.timestamp:
+                point = (
+                    self._participation is None
+                    and getattr(bar, "is_opening_point", None) is True
+                    and opening == bar.timestamp
+                    and bar.open == bar.high == bar.low == bar.close
+                    and bar.volume == 0
+                )
+                marked = getattr(bar, "is_opening_point", None) is True
+                if (marked and not point) or (
+                    not marked and (opening is None or opening >= bar.timestamp)
+                ):
                     raise ValueError(
                         "daily next_open requires an open_time before the bar timestamp"
                     )
