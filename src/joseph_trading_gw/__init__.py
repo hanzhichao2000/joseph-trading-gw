@@ -12,6 +12,7 @@ from joseph_trading_gw.protocols import (
     FillEconomicsResolver,
     GatewayPlugin,
     GatewaySession,
+    PurchaseReviewSession,
 )
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "GatewayError",
     "GatewayPlugin",
     "GatewaySession",
+    "PurchaseReviewSession",
     "discover_cash_gateways",
     "discover_gateways",
     "open_session",

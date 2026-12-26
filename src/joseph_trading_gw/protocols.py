@@ -58,6 +58,11 @@ class GatewaySession(Protocol):
 
 
 @runtime_checkable
+class PurchaseReviewSession(GatewaySession, Protocol):
+    def supports_purchase_review(self) -> bool: ...
+
+
+@runtime_checkable
 class EstimationSnapshotSession(GatewaySession, Protocol):
     def snapshot_estimates(
         self, *, symbols: frozenset[str], trading_day: date, at: datetime

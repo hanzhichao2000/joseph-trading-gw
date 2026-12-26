@@ -66,6 +66,17 @@ Estimates and budget searches skip the resolver. The owner must apply each fill 
 requesting the next report, including synthetic splits. The gateway keeps no positions.
 Without a binding, only explicit `CLOSE_TODAY` orders use the close-today schedule.
 
+A resolver may also implement `review_purchase(*, order_id, at, price, quantity, fee)`.
+For ordinary quantity-based BUY OPEN fills, the bar plugin calls it once after calculating the
+actual slippage-adjusted price and fee, before placement. Return `None` to allow or a nonempty
+string to cancel with that reason; exceptions and invalid results fail closed. A cancellation
+uses no participation volume and does not satisfy dependent orders. Process each fill before
+requesting the next report so the next review sees the updated account. Plugins declaring
+`session.supports_purchase_review()` true must yield each fill or cancellation before reviewing
+the next order. The host returns false when the plugin does not explicitly support this. The bar
+plugin reports false for synthetic fills; amount orders and funding pairs are outside this review.
+Existing opening restrictions still apply.
+
 Both paths apply configured slippage, exchange price limits and any explicit participation cap.
 Without `synthesis`, the order's limit price is also enforced strictly.
 Passing `FillSynthesisConfig` explicitly enables synthetic fills: `greedy` uses

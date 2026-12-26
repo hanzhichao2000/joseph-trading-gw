@@ -234,6 +234,7 @@ def test_fill_economics_is_optional_for_plugins(setup):
     _, session = setup
     assert session.bind_fill_economics(lambda **kwargs: 0) is False
     assert session.bind_fill_economics(None) is False
+    assert session.supports_purchase_review() is False
 
 
 def test_estimation_snapshot_is_explicitly_unsupported(setup):
