@@ -149,12 +149,12 @@ def test_unlimited_daily_opening_point_contract() -> None:
     from datetime import timedelta
 
     params = {"fill_timing": "next_open", "bar_class": "daily"}
-    assert BarGateway.validate_params(params)["requires_opening_points"] is True
-    assert "requires_opening_points" not in BarGateway.validate_params(
+    assert BarGateway.validate_params(params)["accepts_opening_points"] is True
+    assert "accepts_opening_points" not in BarGateway.validate_params(
         {**params, "participation": 0}
     )
     with pytest.raises(ValueError, match="unsupported"):
-        BarGateway.validate_params({**params, "requires_opening_points": True})
+        BarGateway.validate_params({**params, "accepts_opening_points": True})
     opening = datetime(2026, 1, 2, 9, 30)
     feed = Feed()
     session = BarGateway(feed, cost_inputs=ZeroCosts(), **params)

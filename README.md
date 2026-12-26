@@ -24,7 +24,7 @@ session requires one explicit `fill_timing`: `same_close` fills at the order's `
 intent, never a fill policy. Fill configuration does not set look-ahead metadata. `bar_class="daily"`
 enables `next_close`; other bar classes reject that policy at submission. Daily `next_open`
 rejects positive participation limits because a daily bar does not establish opening volume.
-An unlimited daily `next_open` session accepts a full daily bar with `open_time` before its timestamp, or an explicit opening point marked `is_opening_point=True`, with `open_time` equal to its timestamp, all OHLC prices equal to the raw open, and zero volume. The effective parameters expose `requires_opening_points=True` for this mode.
+Omitting `participation` selects unlimited volume for a daily `next_open` session. Such a session accepts a full daily bar with `open_time` before its timestamp, or an explicit opening point marked `is_opening_point=True`, with `open_time` equal to its timestamp, all OHLC prices equal to the raw open, and zero volume. The effective parameters expose `accepts_opening_points=True` for this mode.
 The gateway uses that opening time for fills and fees, and only orders received before the
 opening are eligible. Amount orders, funding pairs and fill synthesis are unsupported in this mode.
 Bars and window end are construction inputs via an owner-controlled feed: the owner pushes the bars

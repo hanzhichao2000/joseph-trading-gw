@@ -139,7 +139,7 @@ class BarGateway:
             "slippage_bp": float(slip),
             "participation": cap,
             **(
-                {"requires_opening_points": True}
+                {"accepts_opening_points": True}
                 if bar_class == "daily"
                 and fill_timing == "next_open"
                 and "participation" not in params
