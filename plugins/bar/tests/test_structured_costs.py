@@ -406,3 +406,86 @@ def test_round_fees_requires_a_boolean(invalid):
         validate_gateway_params(
             "NaiveBarGateway", {"round_fees": invalid, "fill_timing": "same_close"}
         )
+
+
+def test_purchase_review_rejects_without_consuming_volume_or_satisfying_dependency():
+    calls = []
+
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def review_purchase(self, **kwargs):
+            calls.append(kwargs)
+            return "insufficient funds" if kwargs["order_id"] == "first" else None
+
+    session = bound_session(Resolver(), participation=0.2, slippage_bp=100)
+    assert session.supports_purchase_review() is True
+    session.submit(command("first", quantity=2))
+    session.submit(command("dependent", quantity=2, after=["first"]))
+    session.submit(command("second", quantity=2))
+    reports = list(session.reports())
+    assert [(r.order_id, r.kind.value) for r in reports if r.kind.value != "received"] == [
+        ("first", "cancel"),
+        ("dependent", "cancel"),
+        ("second", "placed"),
+        ("second", "fill"),
+    ]
+    assert [c["order_id"] for c in calls] == ["first", "second"]
+    assert calls[0]["price"] == pytest.approx(106.05)
+    assert calls[0]["quantity"] == 2
+    assert calls[0]["fee"] == 2
+
+
+@pytest.mark.parametrize("result", [False, 1, ""])
+def test_purchase_review_invalid_results_do_not_fill(result):
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def review_purchase(self, **kwargs):
+            return result
+
+    session = bound_session(Resolver())
+    session.submit(command(quantity=2))
+    with pytest.raises((TypeError, ValueError)):
+        list(session.reports())
+
+
+def test_purchase_review_exception_does_not_fill():
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def review_purchase(self, **kwargs):
+            raise RuntimeError("review failed")
+
+    session = bound_session(Resolver())
+    session.submit(command(quantity=2))
+    with pytest.raises(RuntimeError, match="review failed"):
+        list(session.reports())
+
+
+def test_purchase_review_capability_excludes_synthesis():
+    session = bound_session(lambda **kwargs: 0, synthesis=FillSynthesisConfig(fills_per_bar=2))
+    assert session.supports_purchase_review() is False
+
+
+def test_purchase_review_observes_preceding_fill_before_next_review():
+    applied = []
+    observed = []
+
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def review_purchase(self, **kwargs):
+            observed.append((kwargs["order_id"], list(applied)))
+
+    session = bound_session(Resolver())
+    session.submit(command("first", quantity=2))
+    session.submit(command("second", quantity=2))
+    for report in session.reports():
+        if report.kind == "fill":
+            applied.append(report.order_id)
+    assert observed == [("first", []), ("second", ["first"])]

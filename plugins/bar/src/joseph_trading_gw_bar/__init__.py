@@ -228,6 +228,9 @@ class BarGateway:
             raise TypeError("fill economics resolver must be callable")
         self._resolver = resolver
 
+    def supports_purchase_review(self) -> bool:
+        return self._synthesis is None
+
     def submit(self, command: OrderCommand) -> None:
         if command.order_id in self._seen:
             raise ValueError("duplicate order id")
@@ -374,6 +377,22 @@ class BarGateway:
         amount = self._fee(
             command, bar, price, exact_value or quantity, FillSynthesisConfig(), clock
         )
+        review = getattr(self._resolver, "review_purchase", None)
+        if command.side == "BUY" and command.offset == "OPEN" and review is not None:
+            if not callable(review):
+                raise TypeError("purchase review must be callable")
+            reason = review(
+                order_id=command.order_id,
+                at=clock,
+                price=price,
+                quantity=quantity,
+                fee=float(amount),
+            )
+            if reason is not None:
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError("purchase review must return a nonempty reason or None")
+                yield self._cancel(command, clock, reason)
+                return
         fill_data: dict[str, Any] = {
             "report_id": f"{command.order_id}_FILL",
             "order_id": command.order_id,
