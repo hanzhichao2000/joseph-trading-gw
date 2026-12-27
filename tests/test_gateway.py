@@ -83,6 +83,7 @@ def test_unconfigured_factory_has_no_parameters(setup):
         joseph_trading_gw.validate_gateway_params("fake", {"setting": 1})
     with pytest.raises(GatewayError, match="unknown gateway"):
         joseph_trading_gw.validate_gateway_params("missing", {})
+    assert joseph_trading_gw.validate_gateway_execution("fake", {}, bar_class=None) == {}
 
 
 def test_discovery_and_dispatch(setup):
@@ -293,3 +294,53 @@ def test_snapshot_extension_preserves_legacy_session_protocol():
     legacy = LegacySession()
     assert isinstance(legacy, GatewaySession)
     assert not isinstance(legacy, joseph_trading_gw.EstimationSnapshotSession)
+
+
+def test_execution_validation_preserves_legacy_plugin_parameters(monkeypatch):
+    class Legacy:
+        @staticmethod
+        def validate_params(params):
+            if params.get("limit") != 3:
+                raise ValueError("invalid limit")
+            return params
+
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"legacy": Legacy})
+    original = {"limit": 3}
+    result = joseph_trading_gw.validate_gateway_execution("legacy", original, bar_class=None)
+    assert result == original
+    assert result is not original
+    result["limit"] = 4
+    assert original == {"limit": 3}
+
+
+@pytest.mark.parametrize("result", [None, [], "invalid"])
+def test_execution_hook_rejects_non_mapping_result(monkeypatch, result):
+    class Invalid:
+        @staticmethod
+        def validate_params(params):
+            return params
+
+        @staticmethod
+        def validate_execution(params, *, bar_class):
+            return result
+
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"invalid": Invalid})
+    with pytest.raises(GatewayError, match="invalid execution validation result"):
+        joseph_trading_gw.validate_gateway_execution("invalid", {}, bar_class=None)
+
+
+def test_execution_hook_result_is_revalidated(monkeypatch):
+    class Invalid:
+        @staticmethod
+        def validate_params(params):
+            if params.get("limit") != 3:
+                raise ValueError("invalid limit")
+            return params
+
+        @staticmethod
+        def validate_execution(params, *, bar_class):
+            return {"limit": 4}
+
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"invalid": Invalid})
+    with pytest.raises(ValueError, match="invalid limit"):
+        joseph_trading_gw.validate_gateway_execution("invalid", {"limit": 3}, bar_class="daily")

@@ -1,4 +1,5 @@
-from datetime import datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 
 import pytest
 from joseph_api.execution import OrderCommand
@@ -188,3 +189,81 @@ def test_marked_opening_point_with_earlier_open_time_is_rejected() -> None:
     session = BarGateway(feed, cost_inputs=ZeroCosts(), fill_timing="next_open", bar_class="daily")
     with pytest.raises(ValueError, match="open_time"):
         list(session.poll())
+
+
+def test_explicit_minute_next_close_fails_before_opening_session() -> None:
+    params = {"fill_timing": "next_close", "bar_class": "minute"}
+    with pytest.raises(ValueError, match="next_close"):
+        BarGateway.validate_params(params)
+    with pytest.raises(ValueError, match="next_close"):
+        BarGateway(Feed(), cost_inputs=ZeroCosts(), **params)
+
+
+@pytest.mark.parametrize("actual", ["minute", None])
+@pytest.mark.parametrize("declared", [None, "daily"])
+def test_next_close_requires_confirmed_daily_execution(actual, declared) -> None:
+    import joseph_trading_gw
+
+    validate = getattr(joseph_trading_gw, "validate_gateway_execution", None)
+    assert callable(validate), "execution context validation must be public"
+    params = {"fill_timing": "next_close"}
+    if declared is not None:
+        params["bar_class"] = declared
+    with pytest.raises(ValueError):
+        validate("NaiveBarGateway", params, bar_class=actual)
+
+
+def test_confirmed_daily_next_close_supplies_runtime_class() -> None:
+    import joseph_trading_gw
+
+    validate = getattr(joseph_trading_gw, "validate_gateway_execution", None)
+    assert callable(validate), "execution context validation must be public"
+    params = {"fill_timing": "next_close"}
+    resolved = validate("NaiveBarGateway", params, bar_class="daily")
+    assert params == {"fill_timing": "next_close"}
+    assert resolved == {"fill_timing": "next_close", "bar_class": "daily"}
+    feed = Feed()
+    session = BarGateway(feed, cost_inputs=ZeroCosts(), **resolved)
+    bar = Bar()
+    feed.push(bar)
+    list(session.poll())
+    session.submit(command(bar))
+    assert [report.kind.value for report in session.poll()] == ["received"]
+    later = replace(bar, timestamp=bar.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    feed.push(later)
+    assert [(report.kind.value, report.price) for report in session.poll()] == [
+        ("placed", None),
+        ("fill", later.close),
+    ]
+
+
+def test_confirmed_minute_next_open_remains_valid() -> None:
+    import joseph_trading_gw
+
+    validate = getattr(joseph_trading_gw, "validate_gateway_execution", None)
+    assert callable(validate), "execution context validation must be public"
+    params = {"fill_timing": "next_open", "bar_class": "minute"}
+    assert validate("NaiveBarGateway", params, bar_class="minute") == params
+    assert validate("NaiveBarGateway", {"fill_timing": "next_open"}, bar_class=None) == {
+        "fill_timing": "next_open"
+    }
+    with pytest.raises(ValueError, match="differ"):
+        validate("NaiveBarGateway", params, bar_class="daily")
+
+
+def test_resolved_daily_next_open_rechecks_participation_limit() -> None:
+    from joseph_trading_gw import validate_gateway_execution
+
+    params = {"fill_timing": "next_open", "participation": 0.5}
+    with pytest.raises(ValueError, match="opening volume"):
+        validate_gateway_execution("NaiveBarGateway", params, bar_class="daily")
+
+
+def test_invalid_bar_context_diagnostic_does_not_echo_parameters() -> None:
+    from joseph_trading_gw import validate_gateway_execution
+
+    params = {"fill_timing": "next_close", "bar_class": "daily", "post_close_time": "15:00"}
+    with pytest.raises(ValueError) as error:
+        validate_gateway_execution("NaiveBarGateway", params, bar_class="minute")
+    assert "15:00" not in str(error.value)
+    assert "next_close" in str(error.value) or "class" in str(error.value)

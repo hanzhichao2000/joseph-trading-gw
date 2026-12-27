@@ -57,6 +57,24 @@ def validate_gateway_params(name: str, params: dict[str, Any]) -> dict[str, Any]
     return cast(dict[str, Any], validate(params))
 
 
+def validate_gateway_execution(
+    name: str, params: dict[str, Any], *, bar_class: str | None
+) -> dict[str, Any]:
+    """Validate trusted execution context and return session parameters."""
+    if bar_class not in (None, "daily", "minute"):
+        raise ValueError("unsupported execution bar class")
+    validate_gateway_params(name, params)
+    factory = discover_gateways()[name]
+    validate = getattr(factory, "validate_execution", None)
+    if validate is None:
+        return params.copy()
+    result = validate(params.copy(), bar_class=bar_class)
+    if not isinstance(result, dict):
+        raise GatewayError("invalid execution validation result")
+    validate_gateway_params(name, result)
+    return cast(dict[str, Any], result)
+
+
 def open_session(name: str, **inputs: Any) -> GatewaySession:
     factories = discover_gateways()
     if name not in factories:
