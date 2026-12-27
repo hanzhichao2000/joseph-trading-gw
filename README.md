@@ -118,12 +118,17 @@ bar_class=...)` before execution and use its returned parameter mapping to open 
 session. Supply `daily`, `minute`, or `None` when the execution feed class is unknown;
 this is an independently established fact for the whole session, not the strategy's signal
 frequency. Check each execution input against that fact and fail if the class changes; do not
-recreate a session holding pending orders. The Bar gateway rejects conflicting declarations
+recreate a session holding pending orders. This check and preservation of orders across days
+belong to the caller; this validation function cannot inspect future feed inputs. An opening
+point alone does not establish a daily or minute bar class. The Bar gateway rejects conflicting declarations
 and requires confirmed daily execution bars for `next_close`, including when there are no
 orders. It supplies the confirmed daily class in the returned session parameters when omitted.
 Plugins may implement `validate_execution(params, *, bar_class)` to check this context and
-return session parameters; plugins without the hook retain their original parameters. Invalid
-settings raise `ValueError` or `GatewayError` and must invalidate the run.
+return session parameters; plugins without the hook retain their original parameters and do
+not gain additional execution checks. Returned parameters are checked again through the
+plugin's parameter validator. Invalid settings raise `ValueError` or `GatewayError` and must
+invalidate the run. Plugin exception text is not necessarily safe to expose; callers should
+translate it to a controlled diagnostic without displaying configuration values.
 
 By default the bar gateway rounds fees to cents unless fill synthesis specifies another precision.
 Set `round_fees: false` to disable fee rounding for both estimates and fills.
