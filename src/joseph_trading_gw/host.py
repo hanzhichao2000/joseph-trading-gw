@@ -66,8 +66,8 @@ def validate_gateway_execution(
     validate_gateway_params(name, params)
     factory = discover_gateways()[name]
     validate = getattr(factory, "validate_execution", None)
-    if not callable(validate):
-        raise GatewayError("gateway does not support execution context validation")
+    if validate is None:
+        return params.copy()
     result = validate(params.copy(), bar_class=bar_class)
     if not isinstance(result, dict):
         raise GatewayError("invalid execution validation result")

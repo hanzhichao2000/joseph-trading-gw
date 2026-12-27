@@ -123,10 +123,12 @@ belong to the caller; this validation function cannot inspect future feed inputs
 point alone does not establish a daily or minute bar class. The Bar gateway rejects conflicting declarations
 and requires confirmed daily execution bars for `next_close`, including when there are no
 orders. It supplies the confirmed daily class in the returned session parameters when omitted.
-Plugins must implement `validate_execution(params, *, bar_class)` to check this context and
-return session parameters. Execution validation fails when the plugin lacks this hook, so
-an older plugin cannot silently bypass the check. Existing parameter validation and session
-creation remain available separately. Returned parameters are checked again through the
+Plugins may implement `validate_execution(params, *, bar_class)` to check this context and
+return session parameters; plugins without the hook retain their original parameters and do
+not gain additional execution checks. An older Bar plugin without the hook can therefore
+silently accept an unsupported combination. Use matching core and Bar releases and verify the
+installed plugin before relying on this validation; arbitrary mixed installations are not
+protected by the host. Returned parameters are checked again through the
 plugin's parameter validator. Invalid settings raise `ValueError` or `GatewayError` and must
 invalidate the run. Plugin exception text is not necessarily safe to expose; callers should
 translate it to a controlled diagnostic without displaying configuration values.
