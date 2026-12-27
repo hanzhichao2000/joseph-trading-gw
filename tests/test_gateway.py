@@ -83,7 +83,8 @@ def test_unconfigured_factory_has_no_parameters(setup):
         joseph_trading_gw.validate_gateway_params("fake", {"setting": 1})
     with pytest.raises(GatewayError, match="unknown gateway"):
         joseph_trading_gw.validate_gateway_params("missing", {})
-    assert joseph_trading_gw.validate_gateway_execution("fake", {}, bar_class=None) == {}
+    with pytest.raises(GatewayError, match="execution context"):
+        joseph_trading_gw.validate_gateway_execution("fake", {}, bar_class=None)
 
 
 def test_discovery_and_dispatch(setup):
@@ -296,7 +297,7 @@ def test_snapshot_extension_preserves_legacy_session_protocol():
     assert not isinstance(legacy, joseph_trading_gw.EstimationSnapshotSession)
 
 
-def test_execution_validation_preserves_legacy_plugin_parameters(monkeypatch):
+def test_execution_validation_rejects_legacy_plugin_without_hook(monkeypatch):
     class Legacy:
         @staticmethod
         def validate_params(params):
@@ -306,10 +307,8 @@ def test_execution_validation_preserves_legacy_plugin_parameters(monkeypatch):
 
     monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"legacy": Legacy})
     original = {"limit": 3}
-    result = joseph_trading_gw.validate_gateway_execution("legacy", original, bar_class=None)
-    assert result == original
-    assert result is not original
-    result["limit"] = 4
+    with pytest.raises(GatewayError, match="execution context"):
+        joseph_trading_gw.validate_gateway_execution("legacy", original, bar_class=None)
     assert original == {"limit": 3}
 
 
