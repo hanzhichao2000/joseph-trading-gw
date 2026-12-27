@@ -3,6 +3,7 @@ from joseph_trading_gw.host import (
     discover_cash_gateways,
     discover_gateways,
     open_session,
+    validate_gateway_execution,
     validate_gateway_params,
 )
 from joseph_trading_gw.protocols import (
@@ -27,5 +28,6 @@ __all__ = [
     "discover_cash_gateways",
     "discover_gateways",
     "open_session",
+    "validate_gateway_execution",
     "validate_gateway_params",
 ]

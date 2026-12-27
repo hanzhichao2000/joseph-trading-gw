@@ -90,6 +90,18 @@ class BarGateway:
     """The bar gateway processes pushed bars and closes held orders when the feed ends."""
 
     @staticmethod
+    def validate_execution(params: dict[str, Any], *, bar_class: str | None) -> dict[str, Any]:
+        """Check the execution feed independently of the declared settings."""
+        declared = params.get("bar_class")
+        if declared is not None and bar_class is not None and declared != bar_class:
+            raise ValueError("declared and actual execution bar class differ")
+        if params.get("fill_timing") == "next_close" and bar_class != "daily":
+            raise ValueError("next_close requires confirmed daily execution bars")
+        if declared is None and bar_class == "daily":
+            params["bar_class"] = "daily"
+        return params
+
+    @staticmethod
     def validate_params(params: dict[str, Any]) -> dict[str, Any]:
         """Validate public settings before market data access, excluding runtime inputs."""
         if params.keys() - {
@@ -108,6 +120,8 @@ class BarGateway:
         bar_class = params.get("bar_class")
         if bar_class not in (None, "daily", "minute"):
             raise ValueError("unsupported bar class")
+        if bar_class == "minute" and fill_timing == "next_close":
+            raise ValueError("next_close does not support minute bars")
         if type(params.get("round_fees", True)) is not bool:
             raise ValueError("round_fees must be a boolean")
         commission = _rate(params["commission_bp"]) if "commission_bp" in params else None

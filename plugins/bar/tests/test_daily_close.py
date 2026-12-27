@@ -44,9 +44,7 @@ def test_next_close_ignores_later_bar_on_decision_day():
 
 
 def test_next_close_rejects_unsupported_bar_class():
-    gateway = BarGateway(
-        Feed(), cost_inputs=ZeroCosts(), bar_class="minute", fill_timing="next_close"
-    )
+    gateway = BarGateway(Feed(), cost_inputs=ZeroCosts(), fill_timing="next_close")
     gateway.submit(command())
     assert [(r.kind.value, r.reason) for r in gateway.poll()] == [
         ("received", None),

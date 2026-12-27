@@ -83,6 +83,7 @@ def test_unconfigured_factory_has_no_parameters(setup):
         joseph_trading_gw.validate_gateway_params("fake", {"setting": 1})
     with pytest.raises(GatewayError, match="unknown gateway"):
         joseph_trading_gw.validate_gateway_params("missing", {})
+    assert joseph_trading_gw.validate_gateway_execution("fake", {}, bar_class=None) == {}
 
 
 def test_discovery_and_dispatch(setup):
