@@ -26,7 +26,7 @@ enables `next_close`; other bar classes reject that policy at submission. Daily 
 rejects positive participation limits because a daily bar does not establish opening volume.
 Omitting `participation` selects unlimited volume for a daily `next_open` session. Such a session accepts a full daily bar with `open_time` before its timestamp, or an explicit opening point marked `is_opening_point=True`, with `open_time` equal to its timestamp, all OHLC prices equal to the raw open, and zero volume. The effective parameters expose `accepts_opening_points=True` for this mode.
 The gateway uses that opening time for fills and fees, and only orders received before the
-opening are eligible. Amount orders, funding pairs and fill synthesis are unsupported in this mode.
+opening are eligible. Amount orders, ordinary funding pairs and fill synthesis are unsupported in this mode.
 Bars and window end are construction inputs via an owner-controlled feed: the owner pushes the bars
 of one moment together and polls after them; orders still held at the window end are cancelled with
 `window end`. Once window end has been processed, later submissions are cancelled without execution.
@@ -74,7 +74,7 @@ uses no participation volume and does not satisfy dependent orders. Process each
 requesting the next report so the next review sees the updated account. Plugins declaring
 `session.supports_purchase_review()` true must yield each fill or cancellation before reviewing
 the next order. The host returns false when the plugin does not explicitly support this. The bar
-plugin reports false for synthetic fills; amount orders and funding pairs are outside this review.
+plugin reports false for synthetic fills; amount orders and next-close funding pairs are outside this review. Linked-open quantity buys do receive purchase review.
 Existing opening restrictions still apply.
 
 Both paths apply configured slippage, exchange price limits and any explicit participation cap.
@@ -188,3 +188,30 @@ close supplies execution price and volume, and a zero-volume close cannot fill. 
 fabricated. Without this setting the decision timestamp must equal the bar timestamp.
 After-close funding pairs are not supported. The feed must supply each actual trading-day
 close in order; the gateway does not provide a trading calendar.
+
+### Linked daily opening orders
+
+The account owner can query `session.supports_linked_open()` and, when true, submit
+`session.submit_linked_open(sell, buy, account_id=account, available_cash=cash, lot_size=1)`.
+For example, after reserving `Decimal("2903")` for `account`, an owner can submit a 970-share
+sell and a capped 970-share buy with `session.submit_linked_open(sell, buy,
+account_id=account, available_cash=Decimal("2903"), lot_size=1)`.
+
+Both commands are same-decision market orders with ordinary whole-lot quantities, distinct IDs
+and symbols, no funding references or dependencies, and the buy quantity is a maximum. The owner
+must validate the shared cash account, reserve that account's available `Decimal` cash once, and
+perform risk and position checks before the atomic submission. The account identifier and reservation
+are assertions from the owner; this gateway does not own or independently verify account balances.
+
+For `NaiveBarGateway` this capability is limited to daily `next_open`. Both opening bars must
+share a trading day and opening time after submission. The full sell must fill first; failure or a
+partial sell cancels the buy. Confirmed net sale proceeds plus the reserved cash limit the buy,
+including fees and lot rounding. After a reduced buy fill, the remaining original quantity is
+cancelled so the owner can release its reservation. Price limits, suspension checks and purchase
+review still apply.
+If an opening is missing, the owner must cancel either order when its opening batch is complete,
+or end the feed; an empty poll alone does not mean that a symbol is suspended. Both orders then
+receive cancellations. Reports include cancellation reasons, and each sell report must be applied by the owner before
+requesting the buy report. This is a same-batch simulation assumption, not broker settlement.
+Older callers continue to use ordinary submission. Hosts must fail closed when the capability is
+absent; they must not silently switch execution policy.

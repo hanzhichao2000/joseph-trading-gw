@@ -24,6 +24,7 @@ plugins/bar/tests/test_fill_configuration.py
 plugins/bar/tests/test_fill_rules.py
 plugins/bar/tests/test_fill_synthesis.py
 plugins/bar/tests/test_funding_pair.py
+plugins/bar/tests/test_linked_open.py
 plugins/bar/tests/test_guard.py
 plugins/bar/tests/test_order.py
 plugins/bar/tests/test_pair_safety.py

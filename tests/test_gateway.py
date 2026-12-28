@@ -344,3 +344,23 @@ def test_execution_hook_result_is_revalidated(monkeypatch):
     monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"invalid": Invalid})
     with pytest.raises(ValueError, match="invalid limit"):
         joseph_trading_gw.validate_gateway_execution("invalid", {"limit": 3}, bar_class="daily")
+
+
+def test_optional_linked_open_host_dispatch_is_atomic(setup):
+    from decimal import Decimal
+
+    plugin, session = setup
+    assert session.supports_linked_open() is False
+    sell = command("sell").model_copy(update={"side": "SELL", "offset": "CLOSE"})
+    buy = command("buy").model_copy(update={"symbol": "OTHER"})
+    with pytest.raises(GatewayError, match="unsupported"):
+        session.submit_linked_open(sell, buy, account_id="one", available_cash=Decimal(0))
+    plugin.supports_linked_open = lambda: True
+    calls = []
+    plugin.submit_linked_open = lambda *args, **kwargs: calls.append((args, kwargs))
+    session.submit_linked_open(sell, buy, account_id="one", available_cash=Decimal(0))
+    assert len(calls) == 1
+    plugin.pending.extend([report(order_id="sell"), report(order_id="buy", report_id="r2")])
+    assert [r.order_id for r in session.reports()] == ["sell", "buy"]
+    with pytest.raises(GatewayError, match="duplicate"):
+        session.submit_linked_open(sell, buy, account_id="one", available_cash=Decimal(0))

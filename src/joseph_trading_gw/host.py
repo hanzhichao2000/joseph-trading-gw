@@ -1,5 +1,6 @@
 from collections.abc import Callable, Iterator
 from datetime import date, datetime
+from decimal import Decimal
 from importlib.metadata import entry_points
 from typing import Any, cast
 
@@ -103,6 +104,31 @@ class _Session:
         self._plugin.submit(command)
         self._orders.add(command.order_id)
         self._clocks[command.order_id] = command.as_of
+
+    def supports_linked_open(self) -> bool:
+        supports = getattr(self._plugin, "supports_linked_open", None)
+        return callable(supports) and supports() is True
+
+    def submit_linked_open(
+        self,
+        sell: OrderCommand,
+        buy: OrderCommand,
+        *,
+        account_id: str,
+        available_cash: Decimal,
+        lot_size: int = 1,
+    ) -> None:
+        submit = getattr(self._plugin, "submit_linked_open", None)
+        if not self.supports_linked_open() or not callable(submit):
+            raise GatewayError("linked open is unsupported by this gateway")
+        if sell.order_id == buy.order_id or any(c.order_id in self._orders for c in (sell, buy)):
+            raise GatewayError("duplicate linked order")
+        if sell.after or buy.after:
+            raise GatewayError("linked orders cannot have dependencies")
+        submit(sell, buy, account_id=account_id, available_cash=available_cash, lot_size=lot_size)
+        for command in (sell, buy):
+            self._orders.add(command.order_id)
+            self._clocks[command.order_id] = command.as_of
 
     def cancel(self, order_id: str) -> None:
         if order_id not in self._orders:
