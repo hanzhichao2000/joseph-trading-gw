@@ -237,6 +237,8 @@ class BarGateway:
         self._pairs: dict[str, OrderCommand] = {}
         self._pair_bars: dict[str, dict[tuple[date, datetime], dict[str, BarLike]]] = {}
         self._bar_budgets: dict[tuple[str, date, datetime], float] = {}
+        self._open_pairs: dict[str, tuple[OrderCommand, OrderCommand, Decimal, int]] = {}
+        self._open_bars: dict[str, dict[tuple[date, datetime], dict[str, BarLike]]] = {}
         self._paired_sells: set[str] = set()
         self._funding_claims: dict[str, set[str]] = {}
         self._conflicting_sources: set[str] = set()
@@ -251,6 +253,67 @@ class BarGateway:
 
     def supports_purchase_review(self) -> bool:
         return self._synthesis is None
+
+    def supports_linked_open(self) -> bool:
+        return (
+            self._bar_class == "daily"
+            and self._fill_timing == "next_open"
+            and self._synthesis is None
+        )
+
+    def submit_linked_open(
+        self,
+        sell: OrderCommand,
+        buy: OrderCommand,
+        *,
+        account_id: str,
+        available_cash: Decimal,
+        lot_size: int = 1,
+    ) -> None:
+        if self._window_ended or self._feed.ended:
+            raise ValueError("window has ended")
+        if not self.supports_linked_open():
+            raise ValueError("linked open is unsupported")
+        if not isinstance(account_id, str) or not account_id.strip():
+            raise ValueError("account identity is required")
+        if (
+            not isinstance(available_cash, Decimal)
+            or not available_cash.is_finite()
+            or available_cash < 0
+        ):
+            raise ValueError("available cash must be a nonnegative Decimal")
+        if type(lot_size) is not int or lot_size <= 0:
+            raise ValueError("lot size must be a positive integer")
+        if (
+            sell.order_id == buy.order_id
+            or sell.order_id in self._seen
+            or buy.order_id in self._seen
+            or sell.side != "SELL"
+            or sell.offset != "CLOSE"
+            or buy.side != "BUY"
+            or buy.offset != "OPEN"
+            or sell.symbol == buy.symbol
+            or sell.as_of != buy.as_of
+            or any(
+                c.type != "MARKET"
+                or c.after
+                or getattr(c, "funding_order_ids", None)
+                or getattr(c, "exact_quantity", None) is not None
+                or c.quantity is None
+                or not float(c.quantity).is_integer()
+                or c.quantity <= 0
+                or int(c.quantity) % lot_size
+                for c in (sell, buy)
+            )
+        ):
+            raise ValueError("invalid linked open pair")
+        submitted = max(self._now(sell), self._now(buy))
+        self._open_pairs[buy.order_id] = (sell, buy, available_cash, lot_size)
+        self._open_bars[buy.order_id] = {}
+        for command in (sell, buy):
+            self._submitted_at[command.order_id] = submitted
+            self._seen.add(command.order_id)
+            self._queued.append(command)
 
     def submit(self, command: OrderCommand) -> None:
         if command.order_id in self._seen:
@@ -429,6 +492,9 @@ class BarGateway:
             fill_data["exact_quantity"] = exact
         fill = ExecutionReport.model_validate(fill_data)
         yield self._report(command, ExecutionReportKind.PLACED, clock)
+        if command.order_id in self._open_pairs and command.order_id in self._cancelled:
+            yield self._cancel(command, clock, "cancelled by the order owner")
+            return
         yield fill
         self._budgets[bar.symbol] -= quantity
         if quantity < command.quantity:
@@ -799,8 +865,9 @@ class BarGateway:
             for command in queued:
                 yield self._cancel(command, self._now(command), "window end")
             return
-        if self._queued and any(
-            getattr(c, "funding_order_ids", None) for c in self._queued + self._held
+        if self._queued and (
+            self._open_pairs
+            or any(getattr(c, "funding_order_ids", None) for c in self._queued + self._held)
         ):
             feed = self._feed
 
@@ -885,6 +952,15 @@ class BarGateway:
             self._budgets[bar.symbol] = self._bar_budgets.setdefault(
                 bar_key, self._budgets[bar.symbol]
             )
+            for pair_id, (sell, buy, _, _) in self._open_pairs.items():
+                clock = self._match_clock(bar)
+                if (
+                    bar.symbol in (sell.symbol, buy.symbol)
+                    and clock > self._submitted_at[sell.order_id]
+                ):
+                    self._open_bars[pair_id].setdefault((bar.trading_date, clock), {})[
+                        bar.symbol
+                    ] = bar
             for pair_id, pair_sell in self._pairs.items():
                 pair_buy = next((c for c in self._held if c.order_id == pair_id), None)
                 if pair_buy is not None and bar.symbol in (pair_sell.symbol, pair_buy.symbol):
@@ -894,7 +970,11 @@ class BarGateway:
             remaining = []
             for command in self._held:
                 if (
-                    command.order_id in self._paired_sells
+                    any(
+                        command.order_id in (s.order_id, b.order_id)
+                        for s, b, _, _ in self._open_pairs.values()
+                    )
+                    or command.order_id in self._paired_sells
                     or command.order_id in self._pairs
                     or command.order_id in funding_claims
                     or getattr(command, "funding_order_ids", None)
@@ -948,6 +1028,122 @@ class BarGateway:
             if len(waiting) == len(deferred):
                 break
             deferred = waiting
+        for pair_id, (sell, buy, cash, lot_size) in list(self._open_pairs.items()):
+            if sell not in self._held or buy not in self._held:
+                continue
+            candidates = self._open_bars[pair_id]
+            common = sorted(
+                key
+                for key, bars in candidates.items()
+                if sell.symbol in bars and buy.symbol in bars
+            )
+            if sell.order_id in self._cancelled or buy.order_id in self._cancelled:
+                yield self._cancel(sell, self._now(sell), "cancelled by the order owner")
+                yield self._cancel(buy, self._now(buy), "dependency unfilled")
+            elif not common:
+                continue
+            else:
+                key = common[0]
+                # Never pair a later common bar after either side already observed an earlier open.
+                if key != min(candidates):
+                    yield self._cancel(sell, key[1], "opening pair unavailable")
+                    yield self._cancel(buy, key[1], "dependency unfilled")
+                else:
+                    sell_bar, buy_bar = candidates[key][sell.symbol], candidates[key][buy.symbol]
+                    open_sell_key, open_buy_key = (
+                        (sell.symbol, sell_bar.trading_date, sell_bar.timestamp),
+                        (buy.symbol, buy_bar.trading_date, buy_bar.timestamp),
+                    )
+                    self._budgets[sell.symbol] = self._bar_budgets[open_sell_key]
+                    self._budgets[buy.symbol] = self._bar_budgets[open_buy_key]
+                    sell_price = self.estimate_execution_price(side="SELL", price=sell_bar.open)
+                    sell_available = (
+                        math.isfinite(sell_price)
+                        and sell_price > 0
+                        and (
+                            (math.isfinite(sell_bar.volume) and sell_bar.volume > 0)
+                            or getattr(sell_bar, "is_opening_point", False) is True
+                        )
+                    )
+                    try:
+                        sell_reports = (
+                            list(self._match(sell, sell_bar))
+                            if sell_available
+                            else [self._cancel(sell, key[1], "no fill at the bar")]
+                        )
+                    except ValueError as exc:
+                        sell_reports = [self._cancel(sell, key[1], str(exc))]
+                    yield from sell_reports
+                    fills = [r for r in sell_reports if r.kind is ExecutionReportKind.FILL]
+                    if (
+                        len(fills) != 1
+                        or fills[0].quantity != sell.quantity
+                        or sell.order_id not in self._fill_clock
+                    ):
+                        yield self._cancel(buy, key[1], "dependency unfilled")
+                    elif buy.order_id in self._cancelled:
+                        yield self._cancel(buy, key[1], "cancelled by the order owner")
+                    else:
+                        fill = fills[0]
+                        assert (
+                            fill.price is not None
+                            and fill.quantity is not None
+                            and fill.fee is not None
+                        )
+                        budget = (
+                            cash
+                            + Decimal(str(fill.price)) * Decimal(str(fill.quantity))
+                            - Decimal(str(fill.fee))
+                        )
+                        price = self.estimate_execution_price(side="BUY", price=buy_bar.open)
+                        max_lots = int(buy.quantity // lot_size) if buy.quantity is not None else 0
+                        if (
+                            not math.isfinite(price)
+                            or price <= 0
+                            or not (
+                                (math.isfinite(buy_bar.volume) and buy_bar.volume > 0)
+                                or getattr(buy_bar, "is_opening_point", False) is True
+                            )
+                        ):
+                            max_lots = 0
+                        low, high = 0, max_lots
+                        try:
+                            while low < high:
+                                mid = (low + high + 1) // 2
+                                q = mid * lot_size
+                                fee = self._fee(
+                                    buy,
+                                    buy_bar,
+                                    price,
+                                    q,
+                                    FillSynthesisConfig(),
+                                    key[1],
+                                    estimate=True,
+                                )
+                                if Decimal(str(price)) * q + fee <= budget:
+                                    low = mid
+                                else:
+                                    high = mid - 1
+                        except ValueError as exc:
+                            yield self._cancel(buy, key[1], str(exc))
+                        else:
+                            if not low:
+                                yield self._cancel(buy, key[1], "insufficient funds")
+                            else:
+                                yield from self._match(
+                                    buy.model_copy(update={"quantity": low * lot_size}), buy_bar
+                                )
+                                if (
+                                    buy.order_id in self._fill_clock
+                                    and buy.quantity is not None
+                                    and low * lot_size < buy.quantity
+                                ):
+                                    yield self._cancel(buy, key[1], "unaffordable remainder")
+                    self._bar_budgets[open_sell_key] = self._budgets[sell.symbol]
+                    self._bar_budgets[open_buy_key] = self._budgets[buy.symbol]
+            self._held = [c for c in self._held if c.order_id not in (sell.order_id, buy.order_id)]
+            del self._open_pairs[pair_id]
+            del self._open_bars[pair_id]
         for buy_id, sell in list(self._pairs.items()):
             sell_key = buy_key = None
             buy = next((c for c in self._held if c.order_id == buy_id), None)
@@ -1254,5 +1450,7 @@ class BarGateway:
             held, self._held = self._held, []
             self._pairs.clear()
             self._pair_bars.clear()
+            self._open_pairs.clear()
+            self._open_bars.clear()
             for command in held:
                 yield self._cancel(command, self._now(command), "window end")

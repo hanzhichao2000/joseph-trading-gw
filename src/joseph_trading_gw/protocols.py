@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
 from joseph_api.execution import ExecutionReport, OrderCommand
@@ -67,3 +68,18 @@ class EstimationSnapshotSession(GatewaySession, Protocol):
     def snapshot_estimates(
         self, *, symbols: frozenset[str], trading_day: date, at: datetime
     ) -> EstimationSnapshot: ...
+
+
+@runtime_checkable
+class LinkedOpenSession(GatewaySession, Protocol):
+    def supports_linked_open(self) -> bool: ...
+
+    def submit_linked_open(
+        self,
+        sell: OrderCommand,
+        buy: OrderCommand,
+        *,
+        account_id: str,
+        available_cash: Decimal,
+        lot_size: int = 1,
+    ) -> None: ...
