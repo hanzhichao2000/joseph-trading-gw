@@ -194,3 +194,21 @@ def test_missing_open_pair_is_cancelled_when_window_ends():
         ("sell", "window end"),
         ("buy", "window end"),
     ]
+
+
+@pytest.mark.parametrize("trigger", [("sell", "fill"), ("buy", "placed")])
+def test_linked_buy_cancel_between_reports(trigger):
+    feed, gw = setup_pair(buy_qty=1)
+    feed.push(opening("A", 100))
+    feed.push(opening("B", 100))
+    reports = []
+    for report in gw.poll():
+        event = (report.order_id, report.kind.value)
+        reports.append(event)
+        if event == trigger:
+            gw.cancel("buy")
+    expected = [("sell", "placed"), ("sell", "fill")]
+    if trigger == ("buy", "placed"):
+        expected.append(trigger)
+    assert reports == [*expected, ("buy", "cancel")]
+    assert list(gw.poll()) == []

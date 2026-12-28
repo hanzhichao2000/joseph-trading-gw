@@ -492,6 +492,9 @@ class BarGateway:
             fill_data["exact_quantity"] = exact
         fill = ExecutionReport.model_validate(fill_data)
         yield self._report(command, ExecutionReportKind.PLACED, clock)
+        if command.order_id in self._open_pairs and command.order_id in self._cancelled:
+            yield self._cancel(command, clock, "cancelled by the order owner")
+            return
         yield fill
         self._budgets[bar.symbol] -= quantity
         if quantity < command.quantity:
@@ -1078,6 +1081,8 @@ class BarGateway:
                         or sell.order_id not in self._fill_clock
                     ):
                         yield self._cancel(buy, key[1], "dependency unfilled")
+                    elif buy.order_id in self._cancelled:
+                        yield self._cancel(buy, key[1], "cancelled by the order owner")
                     else:
                         fill = fills[0]
                         assert (
