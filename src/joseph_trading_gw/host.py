@@ -1,8 +1,8 @@
 from collections.abc import Callable, Iterator
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from importlib.metadata import entry_points
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from joseph_api.execution import ExecutionReport, OrderCommand
 
@@ -50,6 +50,10 @@ def validate_gateway_params(name: str, params: dict[str, Any]) -> dict[str, Any]
     factory = discover_gateways().get(name)
     if factory is None:
         raise GatewayError(f"unknown gateway {name!r}")
+    return _validated_params(factory, params)
+
+
+def _validated_params(factory: Any, params: dict[str, Any]) -> dict[str, Any]:
     validate = getattr(factory, "validate_params", None)
     if validate is None:
         if params:
@@ -58,22 +62,103 @@ def validate_gateway_params(name: str, params: dict[str, Any]) -> dict[str, Any]
     return cast(dict[str, Any], validate(params))
 
 
-def validate_gateway_execution(
-    name: str, params: dict[str, Any], *, bar_class: str | None
-) -> dict[str, Any]:
-    """Validate trusted execution context and return session parameters."""
+class ExecutionBinding(NamedTuple):
+    """Session arguments and the public settings validated by the same factory."""
+
+    params: dict[str, Any]
+    effective: dict[str, Any]
+
+
+def _participation(settings: dict[str, Any]) -> float:
+    rate = settings.get("participation")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < rate <= 1:
+        raise GatewayError("opening participation must be numeric and in (0, 1]")
+    return float(rate)
+
+
+def resolve_gateway_execution(
+    factory: Any,
+    params: dict[str, Any],
+    *,
+    bar_class: str | None,
+    observation: str | None = None,
+    require_hooks: bool = False,
+) -> ExecutionBinding:
+    """Validate an execution input and return the settings used for this binding.
+
+    A daily stream of independent observations uses observation="open".
+    Adapt this pair to the Bar interface's opening_point token only here.
+    """
+    if bar_class == "opening_point" and observation is None:
+        bar_class, observation = "daily", "open"
     if bar_class not in (None, "daily", "minute"):
         raise ValueError("unsupported execution bar class")
-    validate_gateway_params(name, params)
-    factory = discover_gateways()[name]
+    if observation is not None and (bar_class, observation) != ("daily", "open"):
+        raise ValueError("unsupported execution observation")
+    opening = observation == "open"
+    if (opening and "bar_class" in params) or params.get("bar_class") == "opening_point":
+        raise GatewayError("opening class must be established by the execution context")
+    if "accepts_opening_capacity" in params or "observation" in params:
+        raise GatewayError("opening capability must come from the gateway")
+    if bar_class == "minute" and params.get("fill_timing") == "next_close":
+        raise ValueError("minute next_close is unsupported")
+    if opening:
+        if params.get("fill_timing") != "next_open":
+            raise GatewayError("opening execution requires next_open")
+        _participation(params)
     validate = getattr(factory, "validate_execution", None)
+    if require_hooks and (
+        not callable(validate) or not callable(getattr(factory, "validate_params", None))
+    ):
+        raise TypeError("gateway does not declare execution validation")
+    initial = _validated_params(factory, params.copy())
     if validate is None:
-        return params.copy()
-    result = validate(params.copy(), bar_class=bar_class)
-    if not isinstance(result, dict):
-        raise GatewayError("invalid execution validation result")
-    validate_gateway_params(name, result)
-    return cast(dict[str, Any], result)
+        if opening:
+            raise GatewayError("gateway lacks opening execution validation")
+        result, effective = params.copy(), initial
+    else:
+        plugin_class = "opening_point" if opening else bar_class
+        result = validate(params.copy(), bar_class=plugin_class)
+        if not isinstance(result, dict):
+            raise GatewayError("invalid execution validation result")
+        effective = _validated_params(factory, result.copy())
+    if not isinstance(effective, dict):
+        raise GatewayError("invalid gateway settings")
+    for settings in (result, effective):
+        actual = settings.get("bar_class")
+        if opening:
+            if (
+                actual != "opening_point"
+                or settings.get("fill_timing") != "next_open"
+                or _participation(settings) != _participation(params)
+            ):
+                raise GatewayError("inconsistent opening execution settings")
+        elif actual == "opening_point" or (
+            bar_class is not None and actual is not None and actual != bar_class
+        ):
+            raise GatewayError("unexpected execution class")
+        elif settings.get("accepts_opening_capacity") or settings.get("observation") is not None:
+            raise GatewayError("unexpected opening capability")
+        timing = settings.get("fill_timing")
+        if (bar_class == "minute" and timing == "next_close") or (
+            "fill_timing" in params and timing != params["fill_timing"]
+        ):
+            raise GatewayError("unexpected execution timing")
+    if opening and effective.get("accepts_opening_capacity") is not True:
+        raise GatewayError("gateway lacks opening capacity support")
+    return ExecutionBinding(result.copy(), effective.copy())
+
+
+def validate_gateway_execution(
+    name: str, params: dict[str, Any], *, bar_class: str | None, observation: str | None = None
+) -> dict[str, Any]:
+    """Validate trusted execution context and return session parameters."""
+    factory = discover_gateways().get(name)
+    if factory is None:
+        raise GatewayError(f"unknown gateway {name!r}")
+    return resolve_gateway_execution(
+        factory, params, bar_class=bar_class, observation=observation
+    ).params
 
 
 def open_session(name: str, **inputs: Any) -> GatewaySession:
@@ -183,7 +268,14 @@ class _Session:
                     f"report {report.report_id!r} has foreign gateway {report.gateway_id!r}"
                 )
             previous = self._clocks.get(report.order_id)
-            if previous is not None and report.venue_clock < previous:
+            current = report.venue_clock
+            if previous is not None and previous.utcoffset() is not None:
+                if current.utcoffset() is None:
+                    raise GatewayError("incompatible venue clocks")
+                previous, current = previous.astimezone(UTC), current.astimezone(UTC)
+            elif previous is not None and current.utcoffset() is not None:
+                raise GatewayError("incompatible venue clocks")
+            if previous is not None and current < previous:
                 raise GatewayError(f"report {report.report_id!r} has a backwards venue clock")
             self._clocks[report.order_id] = report.venue_clock
             yield report

@@ -1,8 +1,10 @@
 from joseph_trading_gw.host import (
+    ExecutionBinding,
     GatewayError,
     discover_cash_gateways,
     discover_gateways,
     open_session,
+    resolve_gateway_execution,
     validate_gateway_execution,
     validate_gateway_params,
 )
@@ -21,6 +23,7 @@ __all__ = [
     "GATEWAY_ENTRY_POINT_GROUP",
     "EstimationSnapshot",
     "EstimationSnapshotSession",
+    "ExecutionBinding",
     "FillEconomicsResolver",
     "GatewayError",
     "GatewayPlugin",
@@ -30,6 +33,7 @@ __all__ = [
     "discover_cash_gateways",
     "discover_gateways",
     "open_session",
+    "resolve_gateway_execution",
     "validate_gateway_execution",
     "validate_gateway_params",
 ]

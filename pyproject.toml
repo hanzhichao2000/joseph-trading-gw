@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "joseph-trading-gw"
-version = "0.1.7"
+version = "0.1.8"
 description = "Trading gateway protocols, session and plugin discovery."
 readme = "README.md"
 requires-python = ">=3.11"
