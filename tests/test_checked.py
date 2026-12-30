@@ -1,4 +1,9 @@
+import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
@@ -443,3 +448,63 @@ def test_unsolicited_cancel_keeps_own_time_and_is_not_recancelled(monkeypatch):
     session.finish()
     assert list(session.reports()) == [unsolicited]
     assert not any(call[0] == "cancel" for call in plugin.calls)
+
+
+@pytest.mark.parametrize("seed", ["0", "1", "4242"])
+def test_window_cancellation_order_is_stable_across_processes(seed):
+    script = r"""
+import json, runpy
+from datetime import timedelta
+from joseph_api.execution import ExecutionReport, ExecutionReportKind
+from joseph_trading_gw.checked import CheckedConfig, CheckedSession
+v = runpy.run_path("tests/test_checked.py")
+T, Source, Plugin, cmd = v["T"], v["Source"], v["Plugin"], v["cmd"]
+p = Plugin()
+def cancel(order_id, *, reason, cancelled_at):
+    report = ExecutionReport(report_id="cancel-" + order_id, order_id=order_id,
+        gateway_id="fake", kind=ExecutionReportKind.CANCEL, venue_clock=cancelled_at, reason=reason)
+    p.pending.extend((report, report))
+p.cancel_checked = cancel
+s = CheckedSession(CheckedConfig("tick", "next_fresh_tick", "microsecond", T, T + timedelta(seconds=5)), Source([]), p)
+for oid, symbol in (("A-1", "A"), ("B-2", "B"), ("A-3", "A")):
+    s.submit(cmd().model_copy(update={"order_id": oid, "symbol": symbol}), submitted_at=T)
+s.finish()
+print(json.dumps([r.order_id for r in s.reports()]))
+"""
+    env = os.environ.copy()
+    env["PYTHONHASHSEED"] = seed
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(result.stdout) == ["A-1", "A-1", "B-2", "B-2", "A-3", "A-3"]
+
+
+def test_window_skips_order_terminated_by_earlier_cancellation(monkeypatch):
+    session, _, plugin = make(monkeypatch, [])
+    for order_id in ("a", "b", "c"):
+        session.submit(cmd().model_copy(update={"order_id": order_id}), submitted_at=T)
+
+    def cancel(order_id, *, reason, cancelled_at):
+        plugin.calls.append(("cancel", order_id))
+        ids = ("a", "b") if order_id == "a" else (order_id,)
+        for oid in ids:
+            plugin.pending.append(
+                ExecutionReport(
+                    report_id="cancel-" + oid,
+                    order_id=oid,
+                    gateway_id="fake",
+                    kind=ExecutionReportKind.CANCEL,
+                    venue_clock=cancelled_at,
+                    reason=reason,
+                )
+            )
+
+    plugin.cancel_checked = cancel
+    session.finish()
+    assert [c[1] for c in plugin.calls if c[0] == "cancel"] == ["a", "c"]
+    assert [r.order_id for r in session.reports()] == ["a", "b", "c"]

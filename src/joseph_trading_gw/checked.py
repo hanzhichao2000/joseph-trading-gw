@@ -240,7 +240,7 @@ class CheckedSession:
     @_stop_on_error
     def finish(self) -> None:
         self.advance(until=self._config.window_end)
-        remaining = self._orders.keys() - self._terminal
+        remaining = tuple(order_id for order_id in self._orders if order_id not in self._terminal)
         for order_id in remaining:
             if order_id in self._terminal:
                 continue

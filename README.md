@@ -240,7 +240,8 @@ group matching and supplies synchronous reports through a read-only drain; delay
 fill reports are unsupported and fail closed. Call `advance(until=...)` before
 `submit(..., submitted_at=...)` at that clock; `reports()` drains only already produced
 reports. `finish()` advances only through the inclusive end and requests cancellation of
-remainders. The session passes the actual cancellation clock to the plugin for requested
+remainders in original submission order, skipping orders already terminal when their turn
+arrives. The session passes the actual cancellation clock to the plugin for requested
 and window-end cancellations. A new synchronous cancellation report for the requested
 order must carry that request clock; earlier exact duplicates and independently generated
 reports keep their own clocks. A terminal fill with an unaccounted remainder is rejected
