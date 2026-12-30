@@ -215,3 +215,36 @@ receive cancellations. Reports include cancellation reasons, and each sell repor
 requesting the buy report. This is a same-batch simulation assumption, not broker settlement.
 Older callers continue to use ordinary submission. Hosts must fail closed when the capability is
 absent; they must not silently switch execution policy.
+
+### Checked tick sessions
+
+`joseph_trading_gw.checked` provides an optional, bounded tick-session seam. It does not
+change ordinary gateway or Bar sessions. Declare `CheckedConfig` with `mode="tick"`,
+`fill_policy="next_fresh_tick"`, `resolution="microsecond"` and an inclusive window;
+other modes and resolutions fail before opening the source. Both the source and gateway
+factories must declare `checked_tick_v1 = True`, only after they satisfy the complete
+source and plugin protocols in that module. This is a capability assertion, not automatic
+verification of a plugin's matching model.
+
+The source owns its cursor and returns immutable whole receipt groups by the requested
+cutoff, without consuming later data. The session sends groups only to the plugin and
+passes eligible order identifiers; it never returns source data to its caller. Each
+matching attempt requires a new same-symbol receipt group and its final same-symbol event
+both strictly later than actual submission. Activation must be at or after submission and
+no later than the group visible time, which is the matching time; it may follow receipt.
+Eligibility uses the last row for each symbol, and the plugin must match using that same
+final symbol snapshot. Tick payload bytes are opaque to the host; an input adapter and its
+plugin agree on their encoding. Untrusted payloads must never directly determine booked
+fees: fee calculation uses separately trusted execution economics. The plugin preserves
+group matching and supplies synchronous reports through a read-only drain; delayed asynchronous
+fill reports are unsupported and fail closed. Call `advance(until=...)` before
+`submit(..., submitted_at=...)` at that clock; `reports()` drains only already produced
+reports. `finish()` advances only through the inclusive end and requests cancellation of
+remainders in original submission order, skipping orders already terminal when their turn
+arrives. The session passes the actual cancellation clock to the plugin for requested
+and window-end cancellations. A new synchronous cancellation report for the requested
+order must carry that request clock; earlier exact duplicates and independently generated
+reports keep their own clocks. A terminal fill with an unaccounted remainder is rejected
+and stops the session; ordinary partial fills retain their remainder until filled or cancelled.
+A contract failure stops the session. The hosting application still owns
+report reconciliation, rollback, terminal valuation and publication.

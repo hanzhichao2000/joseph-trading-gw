@@ -44,3 +44,5 @@ src/joseph_trading_gw/py.typed
 tests/test_gateway.py
 tests/test_guard.py
 uv.lock
+src/joseph_trading_gw/checked.py
+tests/test_checked.py
