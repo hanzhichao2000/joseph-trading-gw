@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "joseph-trading-gw"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "." }
 dependencies = [
     { name = "joseph-api" },
@@ -175,7 +175,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "joseph-trading-gw-bar"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "plugins/bar" }
 dependencies = [
     { name = "joseph-api" },
