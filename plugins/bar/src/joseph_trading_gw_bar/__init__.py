@@ -97,8 +97,10 @@ class BarGateway:
             raise ValueError("declared and actual execution bar class differ")
         if params.get("fill_timing") == "next_close" and bar_class != "daily":
             raise ValueError("next_close requires confirmed daily execution bars")
-        if declared is None and bar_class == "daily":
-            params["bar_class"] = "daily"
+        if declared == "opening_point" and bar_class != "opening_point":
+            raise ValueError("opening_point requires confirmed execution classification")
+        if declared is None and bar_class in ("daily", "opening_point"):
+            params["bar_class"] = bar_class
         return params
 
     @staticmethod
@@ -118,7 +120,7 @@ class BarGateway:
         if fill_timing not in ("same_close", "next_open", "next_close"):
             raise ValueError("fill_timing must be same_close, next_open or next_close")
         bar_class = params.get("bar_class")
-        if bar_class not in (None, "daily", "minute"):
+        if bar_class not in (None, "daily", "minute", "opening_point"):
             raise ValueError("unsupported bar class")
         if bar_class == "minute" and fill_timing == "next_close":
             raise ValueError("next_close does not support minute bars")
@@ -131,6 +133,8 @@ class BarGateway:
             isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 <= cap <= 1
         ):
             raise ValueError("participation must be numeric and in [0, 1]")
+        if bar_class == "opening_point" and (fill_timing != "next_open" or cap is None or cap <= 0):
+            raise ValueError("opening_point requires next_open and positive participation")
         if bar_class == "daily" and fill_timing == "next_open" and cap is not None and cap > 0:
             raise ValueError("daily next_open participation requires trustworthy opening volume")
         close_time = params.get("post_close_time")
@@ -152,6 +156,7 @@ class BarGateway:
             "slippage_source": "params" if "slippage_bp" in params else "default",
             "slippage_bp": float(slip),
             "participation": cap,
+            **({"accepts_opening_capacity": True} if bar_class == "opening_point" else {}),
             **(
                 {"accepts_opening_points": True}
                 if bar_class == "daily"
@@ -186,7 +191,11 @@ class BarGateway:
         if type(round_fees) is not bool:
             raise ValueError("round_fees must be a boolean")
         self._round_fees = round_fees
-        if bar_class == "daily" and fill_timing == "next_open" and synthesis is not None:
+        if (
+            bar_class in ("daily", "opening_point")
+            and fill_timing == "next_open"
+            and synthesis is not None
+        ):
             raise ValueError("daily next_open does not support fill synthesis")
         self._synthesis = synthesis
         self._bar_class = bar_class
@@ -224,6 +233,8 @@ class BarGateway:
             None if commission_bp is None else _rate(commission_bp) / Decimal(10000)
         )
         self._participation = participation
+        self._opening_seen: set[tuple[str, date]] = set()
+        self._opening_clock_aware: bool | None = None
         self._submitted_at: dict[str, datetime] = {}
         self._queued: list[OrderCommand] = []
         self._held: list[OrderCommand] = []
@@ -315,19 +326,40 @@ class BarGateway:
             self._seen.add(command.order_id)
             self._queued.append(command)
 
+    @staticmethod
+    def _check_opening_clock(stamp: datetime, expected: bool | None) -> bool:
+        if not isinstance(stamp, datetime):
+            raise ValueError("invalid opening_point clock")  # noqa: TRY004
+        try:
+            aware = stamp.utcoffset() is not None
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("invalid opening_point clock") from exc
+        # Same-zone datetime ordering ignores fold. Require UTC or a fixed
+        # offset for ambiguous and nonexistent local wall times.
+        if aware and stamp.replace(fold=0).utcoffset() != stamp.replace(fold=1).utcoffset():
+            raise ValueError("ambiguous opening_point clock")
+        if expected is not None and aware != expected:
+            raise ValueError("incompatible opening_point clocks: aware and naive")
+        return aware
+
     def submit(self, command: OrderCommand) -> None:
         if command.order_id in self._seen:
             raise ValueError("duplicate order id")
         if (
-            self._bar_class == "daily"
+            self._bar_class in ("daily", "opening_point")
             and self._fill_timing == "next_open"
             and (command.quantity is None or getattr(command, "funding_order_ids", None))
         ):
             raise ValueError("daily next_open does not support amount orders or funding pairs")
-        if self._bar_class == "daily" and self._fill_timing == "next_open":
+        clock_aware = None
+        if self._bar_class == "opening_point":
+            clock_aware = self._check_opening_clock(command.as_of, self._opening_clock_aware)
+        if self._bar_class in ("daily", "opening_point") and self._fill_timing == "next_open":
             self._submitted_at[command.order_id] = self._now(command)
         self._seen.add(command.order_id)
         self._queued.append(command)
+        if clock_aware is not None:
+            self._opening_clock_aware = clock_aware
 
     def _decision_bar(self, command: OrderCommand) -> BarLike | None:
         bar = self._bars.get(command.symbol)
@@ -859,11 +891,80 @@ class BarGateway:
             self._fill_clock[command.order_id] = bar.timestamp
             self._terminal.add(command.order_id)
 
+    def _validate_opening_batch(self, bars: list[BarLike]) -> None:
+        """Validate the complete batch before publishing reports or changing order state."""
+        seen: set[tuple[str, date]] = set()
+        previous = self._latest
+        clock_aware = self._opening_clock_aware
+        for bar in bars:
+            if not isinstance(bar.timestamp, datetime) or type(bar.trading_date) is not date:
+                raise ValueError("invalid opening_point clock")
+            clock_aware = self._check_opening_clock(bar.timestamp, clock_aware)
+            kind = getattr(bar, "execution_point", None)
+            opening_key = (bar.symbol, bar.trading_date)
+            if kind == "open" and (opening_key in self._opening_seen or opening_key in seen):
+                raise ValueError("duplicate opening point")
+            try:
+                if previous is not None and bar.timestamp < previous:
+                    raise ValueError("opening_point timestamps must be nondecreasing")
+            except TypeError as exc:
+                raise ValueError("incompatible opening_point timestamps") from exc
+            previous = bar.timestamp
+            capacity = getattr(bar, "opening_capacity", None)
+            prices = (bar.open, bar.high, bar.low, bar.close)
+            valid_price = (
+                all(
+                    not isinstance(price, bool) and isinstance(price, (int, float))
+                    for price in prices
+                )
+                and math.isfinite(bar.open)
+                and bar.open > 0
+                and bar.open == bar.high == bar.low == bar.close
+            )
+            if not (
+                kind in ("open", "valuation")
+                and valid_price
+                and not isinstance(bar.volume, bool)
+                and bar.volume == 0
+                and not getattr(bar, "is_opening_point", False)
+            ):
+                raise ValueError("invalid opening_point bar")
+            for limit in (bar.limit_up, bar.limit_down):
+                if limit is not None and (
+                    isinstance(limit, bool)
+                    or not isinstance(limit, (int, float))
+                    or not math.isfinite(limit)
+                ):
+                    raise ValueError("invalid opening_point price limit")
+            if kind == "valuation":
+                if capacity is not None:
+                    raise ValueError("valuation must not declare opening capacity")
+                continue
+            if getattr(bar, "open_time", None) != bar.timestamp:
+                raise ValueError("opening point requires open_time equal to timestamp")
+            if (
+                isinstance(capacity, bool)
+                or not isinstance(capacity, (int, float))
+                or not math.isfinite(capacity)
+                or capacity <= 0
+            ):
+                raise ValueError("opening capacity must be positive and finite")
+            seen.add(opening_key)
+
     def poll(self) -> Iterator[ExecutionReport]:
         if self._window_ended:
             queued, self._queued = self._queued, []
             for command in queued:
                 yield self._cancel(command, self._now(command), "window end")
+            return
+        if self._bar_class == "opening_point":
+            incoming: list[BarLike] = []
+            while (bar := self._feed.fetch()) is not None:
+                incoming.append(bar)
+            self._validate_opening_batch(incoming)
+            if self._queued:
+                yield from self._poll([], suppress_window_end=True)
+            yield from self._poll(incoming)
             return
         if self._queued and (
             self._open_pairs
@@ -884,7 +985,9 @@ class BarGateway:
                 self._feed = feed
         yield from self._poll()
 
-    def _poll(self) -> Iterator[ExecutionReport]:
+    def _poll(
+        self, incoming: list[BarLike] | None = None, *, suppress_window_end: bool = False
+    ) -> Iterator[ExecutionReport]:
         funding_claims: dict[str, list[str]] = {}
         for command in self._queued:
             for ref in set(getattr(command, "funding_order_ids", None) or ()):
@@ -917,10 +1020,27 @@ class BarGateway:
                 self._held.remove(held_source)
                 yield self._cancel(held_source, self._now(held_source), "invalid funding pair")
         deferred: list[tuple[OrderCommand, BarLike]] = []
-        incoming: list[BarLike] = []
-        while (bar := self._feed.fetch()) is not None:
-            incoming.append(bar)
+        if incoming is None:
+            incoming = []
+            while (bar := self._feed.fetch()) is not None:
+                incoming.append(bar)
         for bar in incoming:
+            budget_volume = bar.volume
+            kind = getattr(bar, "execution_point", None)
+            if self._bar_class == "opening_point":
+                self._opening_clock_aware = self._check_opening_clock(
+                    bar.timestamp, self._opening_clock_aware
+                )
+                if kind == "valuation":
+                    self._latest = bar.timestamp
+                    self._bars[bar.symbol] = bar
+                    continue
+                capacity = getattr(bar, "opening_capacity", None)
+                assert isinstance(capacity, (int, float))
+                budget_volume = capacity
+                self._opening_seen.add((bar.symbol, bar.trading_date))
+            elif kind is not None or getattr(bar, "opening_capacity", None) is not None:
+                raise ValueError("execution point requires opening_point bar class")
             if self._bar_class == "daily" and self._fill_timing == "next_open":
                 opening = getattr(bar, "open_time", None)
                 point = (
@@ -944,7 +1064,7 @@ class BarGateway:
                 if self._participation is None
                 else float(
                     (
-                        Decimal(str(bar.volume)) * Decimal(str(self._participation))
+                        Decimal(str(budget_volume)) * Decimal(str(self._participation))
                     ).to_integral_value(rounding=ROUND_FLOOR)
                 )
             )
@@ -1445,7 +1565,7 @@ class BarGateway:
                     else:
                         yield from self._match(command, bar)
                     self._bar_budgets[budget_key] = self._budgets[bar.symbol]
-        if self._feed.ended:
+        if self._feed.ended and not suppress_window_end:
             self._window_ended = True
             held, self._held = self._held, []
             self._pairs.clear()

@@ -24,6 +24,34 @@ session requires one explicit `fill_timing`: `same_close` fills at the order's `
 intent, never a fill policy. Fill configuration does not set look-ahead metadata. `bar_class="daily"`
 enables `next_close`; other bar classes reject that policy at submission. Daily `next_open`
 rejects positive participation limits because a daily bar does not establish opening volume.
+### Capacity-bearing opening execution
+
+For a separate physical opening observation, call `validate_gateway_execution` with
+trusted `bar_class="daily", observation="open"` and pass its result to `open_session`.
+The matching factory API `resolve_gateway_execution` returns both session arguments
+and the validated public settings. The Core translates this combination to the
+`opening_point` adapter token accepted by the existing Bar plugin interface.
+This token remains supported for callers and does not grant Tick access.
+Ordinary daily feeds without an observation role retain their existing behavior.
+Opening sessions reject incomparable command and feed clocks before mutation.
+After a failed batch, resend the complete corrected input because feed reads
+cannot be rolled back.
+The caller supplies `fill_timing="next_open"` and an explicit `participation` in (0, 1].
+The resolved gateway must advertise `accepts_opening_capacity=True`. A caller cannot
+supply that flag or set the execution class in its pricing configuration.
+
+Use a single price for OHLC and zero volume. Set `execution_point="open"`,
+`open_time=timestamp` and a separate finite positive `opening_capacity` in lots.
+A valuation carries `execution_point="valuation"` and no opening capacity. It does
+not match orders. The plugin shares the floored participation budget across orders
+at the same physical opening. It checks the entire input batch before emitting
+reports, refusing repeated openings per contract and trading day, invalid points and
+backwards timestamps across polls. Orders submitted before the opening can match
+on that poll. Orders at the same timestamp cannot. Amount orders, linked
+funding pairs and synthetic fills are outside this mode.
+
+### Unlimited daily openings
+
 Omitting `participation` selects unlimited volume for a daily `next_open` session. Such a session accepts a full daily bar with `open_time` before its timestamp, or an explicit opening point marked `is_opening_point=True`, with `open_time` equal to its timestamp, all OHLC prices equal to the raw open, and zero volume. The effective parameters expose `accepts_opening_points=True` for this mode.
 The gateway uses that opening time for fills and fees, and only orders received before the
 opening are eligible. Amount orders, ordinary funding pairs and fill synthesis are unsupported in this mode.
@@ -216,6 +244,12 @@ requesting the buy report. This is a same-batch simulation assumption, not broke
 Older callers continue to use ordinary submission. Hosts must fail closed when the capability is
 absent; they must not silently switch execution policy.
 
+For opening sessions, convert ambiguous or nonexistent local wall times to
+verified instants before submission. Send UTC or explicit offsets for repeated
+hours. The adapter rejects both folds of an ambiguous local timestamp before
+any batch reports. Core compares aware report clocks as absolute instants
+and validates execution class and timing even for plugins without an execution hook.
+An explicit fill timing must survive in both session arguments and effective settings.
 ### Checked tick sessions
 
 `joseph_trading_gw.checked` provides an optional, bounded tick-session seam. It does not

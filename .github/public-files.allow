@@ -26,6 +26,7 @@ plugins/bar/tests/test_fill_synthesis.py
 plugins/bar/tests/test_funding_pair.py
 plugins/bar/tests/test_linked_open.py
 plugins/bar/tests/test_guard.py
+plugins/bar/tests/test_opening_capacity.py
 plugins/bar/tests/test_order.py
 plugins/bar/tests/test_pair_safety.py
 plugins/bar/tests/test_placement.py

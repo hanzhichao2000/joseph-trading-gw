@@ -296,6 +296,75 @@ def test_snapshot_extension_preserves_legacy_session_protocol():
     assert not isinstance(legacy, joseph_trading_gw.EstimationSnapshotSession)
 
 
+@pytest.mark.parametrize("capability", [None, False, 1, "true", True])
+def test_opening_execution_requires_explicit_support(monkeypatch, capability):
+    class PointGateway:
+        @staticmethod
+        def validate_params(params):
+            return dict(params, accepts_opening_capacity=capability)
+
+        @staticmethod
+        def validate_execution(params, *, bar_class):
+            return dict(params, bar_class=bar_class)
+
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"point": PointGateway})
+    validate = joseph_trading_gw.validate_gateway_execution
+    params = {"fill_timing": "next_open", "participation": 0.5}
+    if capability is True:
+        assert validate("point", params, bar_class="opening_point") == dict(
+            params, bar_class="opening_point"
+        )
+    else:
+        with pytest.raises(GatewayError, match="opening capacity"):
+            validate("point", params, bar_class="opening_point")
+    for context in (None, "daily", "minute", "opening_point"):
+        with pytest.raises(GatewayError):
+            validate("point", dict(params, bar_class="opening_point"), bar_class=context)
+    with pytest.raises(GatewayError):
+        validate("point", dict(params, accepts_opening_capacity=True), bar_class="opening_point")
+
+
+@pytest.mark.parametrize("rate", [True, None, 0, -0.2, 1.1, float("inf"), float("nan"), "0.5"])
+def test_opening_rate_cannot_be_delegated_to_a_permissive_plugin(monkeypatch, rate):
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"point": _LoosePoint})
+    settings = {"fill_timing": "next_open", "participation": rate}
+    with pytest.raises(GatewayError, match="participation"):
+        joseph_trading_gw.resolve_gateway_execution(
+            _LoosePoint, settings, bar_class="daily", observation="open"
+        )
+    with pytest.raises(GatewayError, match="participation"):
+        joseph_trading_gw.validate_gateway_execution("point", settings, bar_class="opening_point")
+
+
+class _LoosePoint:
+    @staticmethod
+    def validate_params(params):
+        return dict(params, accepts_opening_capacity=True)
+
+    @staticmethod
+    def validate_execution(params, *, bar_class):
+        return dict(params, bar_class="opening_point")
+
+
+def test_factory_and_registered_execution_agree_on_observation_role(monkeypatch):
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"point": _LoosePoint})
+    params = {"fill_timing": "next_open", "participation": 0.5}
+    bind = joseph_trading_gw.resolve_gateway_execution
+    validate = joseph_trading_gw.validate_gateway_execution
+    for kind in ("minute", "daily", None):
+        with pytest.raises(GatewayError):
+            bind(_LoosePoint, params, bar_class=kind)
+        with pytest.raises(GatewayError):
+            validate("point", params, bar_class=kind)
+    with pytest.raises(ValueError):
+        bind(_LoosePoint, params, bar_class="minute", observation="open")
+    resolved = bind(_LoosePoint, params, bar_class="daily", observation="open")
+    assert resolved.effective["accepts_opening_capacity"] is True
+    assert resolved.params == validate("point", params, bar_class="daily", observation="open")
+    assert resolved.params == validate("point", params, bar_class="opening_point")
+    assert "bar_class" not in params
+
+
 def test_execution_validation_preserves_legacy_plugin_parameters(monkeypatch):
     class Legacy:
         @staticmethod
@@ -307,6 +376,8 @@ def test_execution_validation_preserves_legacy_plugin_parameters(monkeypatch):
     monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"legacy": Legacy})
     original = {"limit": 3}
     result = joseph_trading_gw.validate_gateway_execution("legacy", original, bar_class=None)
+    with pytest.raises(GatewayError, match="opening execution"):
+        joseph_trading_gw.validate_gateway_execution("legacy", original, bar_class="opening_point")
     assert result == original
     assert result is not original
     result["limit"] = 4
@@ -364,3 +435,66 @@ def test_optional_linked_open_host_dispatch_is_atomic(setup):
     assert [r.order_id for r in session.reports()] == ["sell", "buy"]
     with pytest.raises(GatewayError, match="duplicate"):
         session.submit_linked_open(sell, buy, account_id="one", available_cash=Decimal(0))
+
+
+def test_same_zone_reports_compare_instants(setup):
+    from zoneinfo import ZoneInfo
+
+    plugin, session = setup
+    at = datetime(2026, 11, 1, 1, 10, tzinfo=ZoneInfo("America/New_York"), fold=1)
+    session.submit(command().model_copy(update={"as_of": at}))
+    plugin.pending.append(report(clock=at.replace(minute=40, fold=0)))
+    with pytest.raises(GatewayError, match="backwards venue clock"):
+        list(session.reports())
+
+
+@pytest.mark.parametrize("hook", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"bar_class": "opening_point"},
+        {"accepts_opening_capacity": True},
+        {"fill_timing": "next_close"},
+    ],
+)
+def test_minute_binding_cannot_be_rewritten(monkeypatch, hook, change):
+    class Plugin:
+        @staticmethod
+        def validate_params(params):
+            return params if hook else params | change
+
+    if hook:
+        Plugin.validate_execution = staticmethod(lambda params, *, bar_class: params | change)
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"test": Plugin})
+    params = {"fill_timing": "next_open"}
+    with pytest.raises(GatewayError):
+        joseph_trading_gw.validate_gateway_execution("test", params, bar_class="minute")
+    with pytest.raises(GatewayError):
+        joseph_trading_gw.resolve_gateway_execution(Plugin, params, bar_class="minute")
+
+
+@pytest.mark.parametrize("drop", ["hook", "effective", "legacy"])
+def test_explicit_timing_must_survive_resolution(monkeypatch, drop):
+    class Plugin:
+        @staticmethod
+        def validate_params(params):
+            if drop != "hook":
+                params.pop("fill_timing", None)
+            return params
+
+    if drop != "legacy":
+
+        def validate(params, *, bar_class):
+            if drop == "hook":
+                params.pop("fill_timing", None)
+            return params
+
+        Plugin.validate_execution = staticmethod(validate)
+
+    monkeypatch.setattr("joseph_trading_gw.host.discover_gateways", lambda: {"test": Plugin})
+    params = {"fill_timing": "next_open"}
+    with pytest.raises(GatewayError, match="timing"):
+        joseph_trading_gw.validate_gateway_execution("test", params, bar_class="minute")
+    with pytest.raises(GatewayError, match="timing"):
+        joseph_trading_gw.resolve_gateway_execution(Plugin, params, bar_class="minute")
+    assert params == {"fill_timing": "next_open"}
