@@ -81,7 +81,7 @@ class Plugin:
     def match_group(self, group, *, eligible):
         self.calls.append(("match", group, eligible))
         if "b" in eligible:
-            last = group.ticks[-1]
+            last = next(t for t in reversed(group.ticks) if t.symbol == "B")
             qty = int(last.payload)
             self.pending.append(
                 ExecutionReport(
@@ -246,3 +246,61 @@ def test_late_fresh_quote_cannot_be_seen_by_intermediate_clock(monkeypatch):
     assert not source.read and list(session.reports()) == []
     session.advance(until=T + timedelta(seconds=2))
     assert [r.quantity for r in session.reports()] == [2]
+
+
+@pytest.mark.parametrize(("activation_s", "expected"), [(3, [2]), (4, [2]), (5, [])])
+def test_activation_at_group_visible_boundary(monkeypatch, activation_s, expected):
+    visible = T + timedelta(seconds=4)
+    group = TickGroup((tick("B", 2, 1, 2, visible=visible),))
+    session, _, plugin = make(monkeypatch, [group])
+    session.submit(cmd(), submitted_at=T)
+    plugin.activation_at = lambda order_id: T + timedelta(seconds=activation_s)
+    session.advance(until=visible)
+    assert [r.quantity for r in session.reports()] == expected
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        ((1, -1), []),
+        ((-1, 1), [2]),
+    ],
+)
+def test_eligibility_and_matching_use_last_row_for_each_contract(monkeypatch, events, expected):
+    receipt = T + timedelta(seconds=2)
+    ticks = (
+        Tick("B", T + timedelta(seconds=events[0]), receipt, receipt, receipt, 1, b"5"),
+        Tick("B", T + timedelta(seconds=events[1]), receipt, receipt, receipt, 2, b"2"),
+        Tick("A", receipt, receipt, receipt, receipt, 3, b"99"),
+    )
+    session, _, plugin = make(monkeypatch, [TickGroup(ticks)])
+    session.submit(cmd(), submitted_at=T)
+    session.advance(until=receipt)
+    assert [r.quantity for r in session.reports()] == expected
+    assert plugin.calls[-1][1].ticks == ticks
+
+
+def test_missing_activation_capability_rejected_before_source_open(monkeypatch):
+    opened = []
+
+    class MissingActivation:
+        gateway_id = "fake"
+        submit_checked = cancel_checked = match_group = drain_reports = lambda *args, **kwargs: None
+
+    def factory(**kwargs):
+        return MissingActivation()
+
+    def source_factory():
+        opened.append(True)
+        return Source([])
+
+    factory.checked_tick_v1 = source_factory.checked_tick_v1 = True
+    monkeypatch.setattr("joseph_trading_gw.checked.discover_gateways", lambda: {"fake": factory})
+    with pytest.raises(GatewayError, match="invalid checked plugin"):
+        open_checked_session(
+            "fake",
+            config=CheckedConfig("tick", "next_fresh_tick", "microsecond", T, T),
+            source_factory=source_factory,
+            plugin_params={},
+        )
+    assert opened == []

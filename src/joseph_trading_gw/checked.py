@@ -25,6 +25,8 @@ class CheckedConfig:
 
 @dataclass(frozen=True)
 class Tick:
+    """One observation; payload bytes have no host-defined encoding or economics."""
+
     symbol: str
     event_at: datetime
     received_at: datetime
@@ -54,7 +56,9 @@ class CheckedPlugin(Protocol):
 
     def activation_at(self, order_id: str) -> datetime | None: ...
 
-    def match_group(self, group: TickGroup, *, eligible: frozenset[str]) -> None: ...
+    def match_group(self, group: TickGroup, *, eligible: frozenset[str]) -> None:
+        """Match each eligible contract using its final group snapshot and trusted costs."""
+        ...
 
     def drain_reports(self) -> Iterator[ExecutionReport]:
         """Read only; must not advance market input or match."""
@@ -194,7 +198,7 @@ class CheckedSession:
                 and received > submitted
                 and latest[symbol].event_at > submitted
                 and (activation := self._plugin.activation_at(order_id)) is not None
-                and submitted <= activation <= received
+                and submitted <= activation <= visible
             )
             self._plugin.match_group(group, eligible=eligible)
             self._collect(eligible, visible)
@@ -264,6 +268,7 @@ def open_checked_session(
         for method in (
             "submit_checked",
             "cancel_checked",
+            "activation_at",
             "match_group",
             "drain_reports",
         )

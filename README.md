@@ -229,9 +229,14 @@ verification of a plugin's matching model.
 The source owns its cursor and returns immutable whole receipt groups by the requested
 cutoff, without consuming later data. The session sends groups only to the plugin and
 passes eligible order identifiers; it never returns source data to its caller. Each
-matching attempt requires a new same-symbol group later than actual submission, and
-this profile also requires event time later than submission. The plugin preserves group
-matching and supplies synchronous reports through a read-only drain; delayed asynchronous
+matching attempt requires a new same-symbol receipt group and its final same-symbol event
+both strictly later than actual submission. Activation must be at or after submission and
+no later than the group visible time, which is the matching time; it may follow receipt.
+Eligibility uses the last row for each symbol, and the plugin must match using that same
+final symbol snapshot. Tick payload bytes are opaque to the host; an input adapter and its
+plugin agree on their encoding. Untrusted payloads must never directly determine booked
+fees: fee calculation uses separately trusted execution economics. The plugin preserves
+group matching and supplies synchronous reports through a read-only drain; delayed asynchronous
 fill reports are unsupported and fail closed. Call `advance(until=...)` before
 `submit(..., submitted_at=...)` at that clock; `reports()` drains only already produced
 reports. `finish()` advances only through the inclusive end and requests cancellation of
