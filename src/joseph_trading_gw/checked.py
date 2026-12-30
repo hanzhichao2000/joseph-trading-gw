@@ -52,7 +52,7 @@ class CheckedPlugin(Protocol):
 
     def submit_checked(self, command: OrderCommand, *, submitted_at: datetime) -> None: ...
 
-    def cancel_checked(self, order_id: str, *, reason: str) -> None: ...
+    def cancel_checked(self, order_id: str, *, reason: str, cancelled_at: datetime) -> None: ...
 
     def activation_at(self, order_id: str) -> datetime | None: ...
 
@@ -120,7 +120,7 @@ class CheckedSession:
     def cancel(self, order_id: str) -> None:
         if self._closed or order_id not in self._orders:
             raise GatewayError("unknown order or closed session")
-        self._plugin.cancel_checked(order_id, reason="requested")
+        self._plugin.cancel_checked(order_id, reason="requested", cancelled_at=self._at)
         self._collect(frozenset(), self._at)
 
     def _collect(self, eligible: frozenset[str], until: datetime) -> None:
@@ -144,8 +144,10 @@ class CheckedSession:
                 remaining = self._remaining[report.order_id] - Decimal(str(report.quantity))
                 if remaining < 0:
                     raise GatewayError("fill exceeds order quantity")
+                if remaining > 0 and report.terminal is True:
+                    raise GatewayError("terminal partial fill lacks remainder disposition")
                 self._remaining[report.order_id] = remaining
-                if remaining == 0 or report.terminal is True:
+                if remaining == 0:
                     self._terminal.add(report.order_id)
             if not is_duplicate and report.kind in (
                 ExecutionReportKind.CANCEL,
@@ -222,7 +224,9 @@ class CheckedSession:
         self.advance(until=self._config.window_end)
         remaining = self._orders.keys() - self._terminal
         for order_id in remaining:
-            self._plugin.cancel_checked(order_id, reason="window end")
+            self._plugin.cancel_checked(
+                order_id, reason="window end", cancelled_at=self._config.window_end
+            )
         self._collect(frozenset(), self._config.window_end)
         if any(
             not any(

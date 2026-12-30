@@ -62,15 +62,15 @@ class Plugin:
     def submit_checked(self, command, *, submitted_at):
         self.calls.append(("submit", submitted_at))
 
-    def cancel_checked(self, order_id, *, reason):
-        self.calls.append(("cancel", reason))
+    def cancel_checked(self, order_id, *, reason, cancelled_at):
+        self.calls.append(("cancel", reason, cancelled_at))
         self.pending.append(
             ExecutionReport(
                 report_id="cancel",
                 order_id=order_id,
                 gateway_id="fake",
                 kind=ExecutionReportKind.CANCEL,
-                venue_clock=T + timedelta(seconds=5),
+                venue_clock=cancelled_at,
                 reason=reason,
             )
         )
@@ -304,3 +304,60 @@ def test_missing_activation_capability_rejected_before_source_open(monkeypatch):
             plugin_params={},
         )
     assert opened == []
+
+
+@pytest.mark.parametrize("last_tick, cancel_at", [(None, 2), (1, 4)])
+def test_cancel_uses_actual_clock_after_empty_or_last_market(monkeypatch, last_tick, cancel_at):
+    groups = [] if last_tick is None else [TickGroup((tick("A", last_tick, 1),))]
+    session, source, plugin = make(monkeypatch, groups)
+    session.submit(cmd(), submitted_at=T)
+    when = T + timedelta(seconds=cancel_at)
+    session.advance(until=when)
+    session.cancel("b")
+    reports = list(session.reports())
+    assert [(r.kind, r.venue_clock, r.reason) for r in reports] == [
+        (ExecutionReportKind.CANCEL, when, "requested")
+    ]
+    assert plugin.calls[-1] == ("cancel", "requested", when)
+    assert not source.groups
+
+
+def test_window_cancel_uses_end_after_partial_fill(monkeypatch):
+    session, _, plugin = make(monkeypatch, [TickGroup((tick("B", 3, 1, 2),))])
+    session.submit(cmd(), submitted_at=T)
+    session.finish()
+    reports = list(session.reports())
+    assert [(r.kind, r.quantity, r.venue_clock) for r in reports] == [
+        (ExecutionReportKind.FILL, 2, T + timedelta(seconds=3)),
+        (ExecutionReportKind.CANCEL, None, T + timedelta(seconds=5)),
+    ]
+    assert plugin.calls[-1] == ("cancel", "window end", T + timedelta(seconds=5))
+
+
+def test_partial_fill_with_terminal_flag_fails_closed(monkeypatch):
+    session, _, plugin = make(monkeypatch, [TickGroup((tick("B", 3, 1, 2),))])
+    session.submit(cmd(), submitted_at=T)
+
+    def match(group, *, eligible):
+        assert eligible == frozenset({"b"})
+        plugin.pending.append(
+            ExecutionReport(
+                report_id="partial-terminal",
+                order_id="b",
+                gateway_id="fake",
+                kind=ExecutionReportKind.FILL,
+                venue_clock=group.ticks[0].visible_at,
+                quantity=2,
+                price=101,
+                trading_day=T.date(),
+                terminal=True,
+            )
+        )
+
+    plugin.match_group = match
+    with pytest.raises(GatewayError, match="remainder disposition"):
+        session.advance(until=T + timedelta(seconds=3))
+    with pytest.raises(GatewayError, match="failed"):
+        list(session.reports())
+    with pytest.raises(GatewayError, match="failed"):
+        session.finish()

@@ -240,5 +240,8 @@ group matching and supplies synchronous reports through a read-only drain; delay
 fill reports are unsupported and fail closed. Call `advance(until=...)` before
 `submit(..., submitted_at=...)` at that clock; `reports()` drains only already produced
 reports. `finish()` advances only through the inclusive end and requests cancellation of
-remainders. A contract failure stops the session. The hosting application still owns
+remainders. The session passes the actual cancellation clock to the plugin for requested
+and window-end cancellations. A terminal fill with an unaccounted remainder is rejected
+and stops the session; ordinary partial fills retain their remainder until filled or cancelled.
+A contract failure stops the session. The hosting application still owns
 report reconciliation, rollback, terminal valuation and publication.
