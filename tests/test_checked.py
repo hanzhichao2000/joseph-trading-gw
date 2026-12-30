@@ -361,3 +361,85 @@ def test_partial_fill_with_terminal_flag_fails_closed(monkeypatch):
         list(session.reports())
     with pytest.raises(GatewayError, match="failed"):
         session.finish()
+
+
+@pytest.mark.parametrize("window", [False, True])
+def test_new_cancel_report_cannot_precede_synchronous_request(monkeypatch, window):
+    session, _, plugin = make(monkeypatch, [])
+    session.submit(cmd(), submitted_at=T)
+
+    def cancel(order_id, *, reason, cancelled_at):
+        plugin.pending.append(
+            ExecutionReport(
+                report_id="early",
+                order_id=order_id,
+                gateway_id="fake",
+                kind=ExecutionReportKind.CANCEL,
+                venue_clock=T + timedelta(seconds=1),
+                reason=reason,
+            )
+        )
+
+    plugin.cancel_checked = cancel
+    if not window:
+        session.advance(until=T + timedelta(seconds=4))
+    with pytest.raises(GatewayError, match="cancellation report clock"):
+        session.finish() if window else session.cancel("b")
+    with pytest.raises(GatewayError, match="failed"):
+        list(session.reports())
+
+
+def test_old_exact_duplicate_during_cancel_preserves_prior_clock(monkeypatch):
+    session, _, plugin = make(monkeypatch, [])
+    session.submit(cmd(), submitted_at=T)
+    old = ExecutionReport(
+        report_id="r",
+        order_id="b",
+        gateway_id="fake",
+        kind=ExecutionReportKind.RECEIVED,
+        venue_clock=T,
+    )
+    plugin.pending.append(old)
+    assert list(session.reports()) == [old]
+    session.advance(until=T + timedelta(seconds=2))
+    placed = ExecutionReport(
+        report_id="p",
+        order_id="b",
+        gateway_id="fake",
+        kind=ExecutionReportKind.PLACED,
+        venue_clock=T + timedelta(seconds=2),
+    )
+    plugin.pending.append(placed)
+    assert list(session.reports()) == [placed]
+    session.advance(until=T + timedelta(seconds=4))
+    original_cancel = plugin.cancel_checked
+
+    def cancel(order_id, *, reason, cancelled_at):
+        plugin.pending.append(old)
+        original_cancel(order_id, reason=reason, cancelled_at=cancelled_at)
+
+    plugin.cancel_checked = cancel
+    session.cancel("b")
+    reports = list(session.reports())
+    assert reports[0] == old
+    assert reports[1].kind == ExecutionReportKind.CANCEL
+    assert reports[1].venue_clock == T + timedelta(seconds=4)
+
+
+def test_unsolicited_cancel_keeps_own_time_and_is_not_recancelled(monkeypatch):
+    session, _, plugin = make(monkeypatch, [TickGroup((tick("A", 1, 1),))])
+    session.submit(cmd(), submitted_at=T)
+    unsolicited = ExecutionReport(
+        report_id="venue-cancel",
+        order_id="b",
+        gateway_id="fake",
+        kind=ExecutionReportKind.CANCEL,
+        venue_clock=T + timedelta(seconds=1),
+        reason="venue",
+    )
+    plugin.match_group = lambda group, *, eligible: plugin.pending.append(unsolicited)
+    session.advance(until=T + timedelta(seconds=4))
+    session.cancel("b")
+    session.finish()
+    assert list(session.reports()) == [unsolicited]
+    assert not any(call[0] == "cancel" for call in plugin.calls)

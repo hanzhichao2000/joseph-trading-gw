@@ -120,21 +120,38 @@ class CheckedSession:
     def cancel(self, order_id: str) -> None:
         if self._closed or order_id not in self._orders:
             raise GatewayError("unknown order or closed session")
-        self._plugin.cancel_checked(order_id, reason="requested", cancelled_at=self._at)
         self._collect(frozenset(), self._at)
+        if order_id in self._terminal:
+            return
+        self._plugin.cancel_checked(order_id, reason="requested", cancelled_at=self._at)
+        self._collect(frozenset(), self._at, cancellation_orders=frozenset({order_id}))
 
-    def _collect(self, eligible: frozenset[str], until: datetime) -> None:
+    def _collect(
+        self,
+        eligible: frozenset[str],
+        until: datetime,
+        *,
+        cancellation_orders: frozenset[str] = frozenset(),
+    ) -> set[str]:
+        new_cancellations: set[str] = set()
         for report in self._plugin.drain_reports():
             if report.order_id not in self._orders or report.gateway_id != self._plugin.gateway_id:
                 raise GatewayError("unknown order or foreign gateway report")
             if report.venue_clock > until or report.venue_clock > self._config.window_end:
                 raise GatewayError("report beyond deadline")
-            if report.venue_clock < self._clocks[report.order_id]:
-                raise GatewayError("backwards report clock")
             previous_report = self._report_ids.get(report.report_id)
             if previous_report is not None and previous_report != report:
                 raise GatewayError("conflicting duplicate report")
             is_duplicate = previous_report is not None
+            if is_duplicate:
+                self._reports.append(report)
+                continue
+            if report.venue_clock < self._clocks[report.order_id]:
+                raise GatewayError("backwards report clock")
+            if report.kind == ExecutionReportKind.CANCEL and report.order_id in cancellation_orders:
+                if report.venue_clock != until:
+                    raise GatewayError("cancellation report clock differs from request")
+                new_cancellations.add(report.order_id)
             if report.kind == ExecutionReportKind.FILL and not is_duplicate:
                 if report.order_id in self._terminal:
                     raise GatewayError("new fill after terminal report")
@@ -157,6 +174,7 @@ class CheckedSession:
             self._report_ids[report.report_id] = report
             self._clocks[report.order_id] = report.venue_clock
             self._reports.append(report)
+        return new_cancellations
 
     @_stop_on_error
     def advance(self, *, until: datetime) -> None:
@@ -224,20 +242,21 @@ class CheckedSession:
         self.advance(until=self._config.window_end)
         remaining = self._orders.keys() - self._terminal
         for order_id in remaining:
+            if order_id in self._terminal:
+                continue
             self._plugin.cancel_checked(
                 order_id, reason="window end", cancelled_at=self._config.window_end
             )
-        self._collect(frozenset(), self._config.window_end)
-        if any(
-            not any(
+            cancellations = self._collect(
+                frozenset(), self._config.window_end, cancellation_orders=frozenset({order_id})
+            )
+            if order_id not in cancellations or not any(
                 r.kind == ExecutionReportKind.CANCEL
                 and r.order_id == order_id
                 and r.reason == "window end"
                 for r in self._report_ids.values()
-            )
-            for order_id in remaining
-        ):
-            raise GatewayError("window cancellation not acknowledged")
+            ):
+                raise GatewayError("window cancellation not acknowledged")
         self._closed = True
 
 
