@@ -215,3 +215,25 @@ receive cancellations. Reports include cancellation reasons, and each sell repor
 requesting the buy report. This is a same-batch simulation assumption, not broker settlement.
 Older callers continue to use ordinary submission. Hosts must fail closed when the capability is
 absent; they must not silently switch execution policy.
+
+### Checked tick sessions
+
+`joseph_trading_gw.checked` provides an optional, bounded tick-session seam. It does not
+change ordinary gateway or Bar sessions. Declare `CheckedConfig` with `mode="tick"`,
+`fill_policy="next_fresh_tick"`, `resolution="microsecond"` and an inclusive window;
+other modes and resolutions fail before opening the source. Both the source and gateway
+factories must declare `checked_tick_v1 = True`, only after they satisfy the complete
+source and plugin protocols in that module. This is a capability assertion, not automatic
+verification of a plugin's matching model.
+
+The source owns its cursor and returns immutable whole receipt groups by the requested
+cutoff, without consuming later data. The session sends groups only to the plugin and
+passes eligible order identifiers; it never returns source data to its caller. Each
+matching attempt requires a new same-symbol group later than actual submission, and
+this profile also requires event time later than submission. The plugin preserves group
+matching and supplies synchronous reports through a read-only drain; delayed asynchronous
+fill reports are unsupported and fail closed. Call `advance(until=...)` before
+`submit(..., submitted_at=...)` at that clock; `reports()` drains only already produced
+reports. `finish()` advances only through the inclusive end and requests cancellation of
+remainders. A contract failure stops the session. The hosting application still owns
+report reconciliation, rollback, terminal valuation and publication.
