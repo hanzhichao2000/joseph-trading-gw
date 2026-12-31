@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from joseph_trading_gw_bar import BarGateway
+from joseph_trading_gw_bar import BarGateway, FillSynthesisConfig
 
 from .test_placement import Bar, CostRecord, Feed, ZeroCosts, command, kinds
 
@@ -323,3 +323,168 @@ def test_post_close_limits_fill_to_actual_volume():
 def test_invalid_post_close_time(value):
     with pytest.raises(ValueError, match="post_close_time"):
         BarGateway(Feed(), cost_inputs=ZeroCosts(), post_close_time=value, fill_timing="next_close")
+
+
+def test_daily_purchase_budget_reduces_to_lots_and_cancels_remainder():
+    class Resolver:
+        def __init__(self):
+            self.reviews = []
+
+        def __call__(self, **kwargs):
+            return 0
+
+        def purchase_budget(self, **kwargs):
+            return Decimal(250), 10
+
+        def review_purchase(self, **kwargs):
+            self.reviews.append(kwargs)
+
+    feed = Feed()
+    resolver = Resolver()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", fill_timing="next_close")
+    gateway.bind_fill_economics(resolver)
+    first = Bar(close=10, volume=1000)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(quantity=50))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    reports = list(gateway.poll())
+    assert [(r.kind.value, r.quantity, r.reason) for r in reports] == [
+        ("placed", None, None),
+        ("fill", 20, None),
+        ("cancel", None, "unaffordable remainder"),
+    ]
+    assert resolver.reviews[0]["quantity"] == 20
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected"),
+    [
+        (Decimal(0), [("cancel", "insufficient cash at execution")]),
+        (Decimal(1000), [("placed", None), ("fill", None)]),
+        (None, [("placed", None), ("fill", None)]),
+    ],
+)
+def test_daily_purchase_budget_zero_full_and_none(budget, expected):
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def purchase_budget(self, **kwargs):
+            return None if budget is None else (budget, 10)
+
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", fill_timing="next_close")
+    gateway.bind_fill_economics(Resolver())
+    first = Bar(close=10, volume=1000)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(quantity=50))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    assert [(r.kind.value, r.reason) for r in gateway.poll()] == expected
+
+
+def test_daily_budget_includes_estimated_fees():
+    class Costs:
+        def cost(self, symbol, trading_day, at):
+            return CostRecord(symbol, trading_day, at, rate=0.01)
+
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def purchase_budget(self, **kwargs):
+            return Decimal(200), 10
+
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=Costs(), bar_class="daily", fill_timing="next_close")
+    gateway.bind_fill_economics(Resolver())
+    first = Bar(close=10, volume=1000)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(quantity=50))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    reports = list(gateway.poll())
+    assert [r.quantity for r in reports if r.kind.value == "fill"] == [10]
+    assert reports[-1].reason == "unaffordable remainder"
+
+
+def test_budget_partial_does_not_satisfy_after_dependency():
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def purchase_budget(self, **kwargs):
+            return Decimal(250), 10
+
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", fill_timing="next_close")
+    gateway.bind_fill_economics(Resolver())
+    first = Bar(close=10, volume=1000)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command("first", quantity=50))
+    gateway.submit(command("second", quantity=10, after=["first"]))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    reports = list(gateway.poll())
+    assert any(r.order_id == "second" and r.reason == "dependency unfilled" for r in reports)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [(Decimal(-1), 10), (Decimal("NaN"), 10), (Decimal(1), 0), (1, 10), (Decimal(1), True)],
+)
+def test_daily_purchase_budget_invalid_fails_closed(bad):
+    class Resolver:
+        def __call__(self, **kwargs):
+            return 0
+
+        def purchase_budget(self, **kwargs):
+            return bad
+
+    feed = Feed()
+    gateway = BarGateway(feed, cost_inputs=ZeroCosts(), bar_class="daily", fill_timing="next_close")
+    gateway.bind_fill_economics(Resolver())
+    first = Bar(close=10, volume=1000)
+    feed.push(first)
+    list(gateway.poll())
+    gateway.submit(command(quantity=50))
+    list(gateway.poll())
+    feed.push(
+        replace(first, timestamp=first.timestamp + timedelta(days=1), trading_date=date(2026, 1, 2))
+    )
+    with pytest.raises(ValueError, match="invalid purchase budget"):
+        list(gateway.poll())
+
+
+@pytest.mark.parametrize(
+    ("bar_class", "timing", "synthesis", "expected"),
+    [
+        ("daily", "next_open", None, True),
+        ("daily", "next_close", None, True),
+        ("daily", "same_close", None, False),
+        ("minute", "next_open", None, False),
+        ("daily", "next_close", FillSynthesisConfig(fills_per_bar=2), False),
+    ],
+)
+def test_purchase_budget_capability(bar_class, timing, synthesis, expected):
+    gateway = BarGateway(
+        Feed(),
+        cost_inputs=ZeroCosts(),
+        bar_class=bar_class,
+        fill_timing=timing,
+        synthesis=synthesis,
+    )
+    assert gateway.supports_purchase_budget() is expected

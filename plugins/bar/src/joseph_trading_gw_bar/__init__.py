@@ -265,6 +265,13 @@ class BarGateway:
     def supports_purchase_review(self) -> bool:
         return self._synthesis is None
 
+    def supports_purchase_budget(self) -> bool:
+        return (
+            self._synthesis is None
+            and self._bar_class == "daily"
+            and self._fill_timing in ("next_open", "next_close")
+        )
+
     def supports_linked_open(self) -> bool:
         return (
             self._bar_class == "daily"
@@ -490,6 +497,59 @@ class BarGateway:
         if limited or unmarketable or quantity <= 0:
             yield self._cancel(command, clock, "no fill at the bar")
             return
+        affordable_remainder = False
+        budget_hook = getattr(self._resolver, "purchase_budget", None)
+        if (
+            self._bar_class == "daily"
+            and self._fill_timing in ("next_open", "next_close")
+            and command.side == "BUY"
+            and command.offset == "OPEN"
+            and exact is None
+            and budget_hook is not None
+        ):
+            if not callable(budget_hook):
+                raise TypeError("purchase budget must be callable")
+            budget_result = budget_hook(order_id=command.order_id, at=clock)
+            if budget_result is not None:
+                if (
+                    not isinstance(budget_result, tuple)
+                    or len(budget_result) != 2
+                    or not isinstance(budget_result[0], Decimal)
+                    or not budget_result[0].is_finite()
+                    or budget_result[0] < 0
+                    or type(budget_result[1]) is not int
+                    or budget_result[1] <= 0
+                ):
+                    raise ValueError("invalid purchase budget")
+                budget, lot = budget_result
+                if not math.isfinite(price) or price <= 0:
+                    raise ValueError("invalid purchase price")
+                with localcontext() as context:
+                    context.prec = 1000
+                    decimal_price = Decimal(str(price))
+                    lower, upper = 0, int(Decimal(str(quantity)) // lot)
+                    while lower < upper:
+                        middle = (lower + upper + 1) // 2
+                        candidate = middle * lot
+                        estimate = self._fee(
+                            command,
+                            bar,
+                            price,
+                            candidate,
+                            FillSynthesisConfig(),
+                            clock,
+                            estimate=True,
+                        )
+                        if decimal_price * candidate + estimate <= budget:
+                            lower = middle
+                        else:
+                            upper = middle - 1
+                    affordable = lower * lot
+                if affordable == 0:
+                    yield self._cancel(command, clock, "insufficient cash at execution")
+                    return
+                affordable_remainder = affordable < quantity
+                quantity = affordable
         amount = self._fee(
             command, bar, price, exact_value or quantity, FillSynthesisConfig(), clock
         )
@@ -530,7 +590,11 @@ class BarGateway:
         yield fill
         self._budgets[bar.symbol] -= quantity
         if quantity < command.quantity:
-            yield self._cancel(command, clock, "participation")
+            yield self._cancel(
+                command,
+                clock,
+                "unaffordable remainder" if affordable_remainder else "participation",
+            )
         else:
             self._fill_clock[command.order_id] = clock
             self._terminal.add(command.order_id)

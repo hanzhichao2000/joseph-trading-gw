@@ -235,6 +235,10 @@ class _Session:
         supports = getattr(self._plugin, "supports_purchase_review", None)
         return callable(supports) and supports() is True
 
+    def supports_purchase_budget(self) -> bool:
+        supports = getattr(self._plugin, "supports_purchase_budget", None)
+        return callable(supports) and supports() is True
+
     def estimate_opening_fee(
         self, *, symbol: str, trading_day: date, at: datetime, price: float, quantity: float
     ) -> float | None:
