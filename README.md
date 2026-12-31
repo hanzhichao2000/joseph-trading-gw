@@ -282,3 +282,14 @@ reports keep their own clocks. A terminal fill with an unaccounted remainder is 
 and stops the session; ordinary partial fills retain their remainder until filled or cancelled.
 A contract failure stops the session. The hosting application still owns
 report reconciliation, rollback, terminal valuation and publication.
+
+For ordinary daily `next_open` or `next_close` fixed-quantity buy-open orders, a bound
+fill economics resolver may also provide `purchase_budget(order_id=..., at=...)`.
+Check `session.supports_purchase_budget()` before relying on this hook; the host returns
+`False` for plugins that do not declare support. The bar gateway supports it only for
+non-synthetic daily next-open and next-close sessions. Return `None` to retain the usual
+behavior, or `(Decimal budget, integer lot_size)`
+to cap the fill to affordable whole lots including estimated fees. The actual fill is
+still reviewed through `review_purchase` when supplied. A partial fill cancels the
+unaffordable remainder and does not satisfy dependent orders; zero affordable lots
+cancel the order. Exact-quantity and synthetic orders do not use this hook.

@@ -236,6 +236,7 @@ def test_fill_economics_is_optional_for_plugins(setup):
     assert session.bind_fill_economics(lambda **kwargs: 0) is False
     assert session.bind_fill_economics(None) is False
     assert session.supports_purchase_review() is False
+    assert session.supports_purchase_budget() is False
 
 
 def test_estimation_snapshot_is_explicitly_unsupported(setup):
@@ -498,3 +499,10 @@ def test_explicit_timing_must_survive_resolution(monkeypatch, drop):
     with pytest.raises(GatewayError, match="timing"):
         joseph_trading_gw.resolve_gateway_execution(Plugin, params, bar_class="minute")
     assert params == {"fill_timing": "next_open"}
+
+
+@pytest.mark.parametrize(("result", "expected"), [(True, True), (False, False), (1, False)])
+def test_purchase_budget_capability_requires_explicit_true(setup, result, expected):
+    plugin, session = setup
+    plugin.supports_purchase_budget = lambda: result
+    assert session.supports_purchase_budget() is expected
