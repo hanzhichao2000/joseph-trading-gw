@@ -10,6 +10,7 @@ from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderComm
 
 from joseph_trading_gw.checked import (
     CheckedConfig,
+    CheckedSession,
     Tick,
     TickGroup,
     open_checked_session,
@@ -532,6 +533,87 @@ def test_foreign_clock_rejected_before_source_open_and_matching(monkeypatch):
     assert plugin.calls == []
 
 
+class BookPlugin(Plugin):
+    def __init__(self, activation):
+        super().__init__()
+        self.activation = activation
+        self.remaining = {}
+        self.size = 0
+
+    def activation_at(self, order_id):
+        return T if order_id == "resting" else self.activation
+
+    def submit_checked(self, command, *, submitted_at):
+        self.remaining[command.order_id] = command.quantity
+
+    def match_group(self, group, *, eligible):
+        last = group.ticks[-1]
+        self.size = int(last.payload)
+        self.match_current(at=last.visible_at, eligible=eligible)
+
+    def match_current(self, *, at, eligible):
+        for order_id in self.remaining:
+            if order_id not in eligible or not self.size:
+                continue
+            quantity = min(self.remaining[order_id], self.size)
+            self.remaining[order_id] -= quantity
+            self.size -= quantity
+            self.pending.append(
+                ExecutionReport(
+                    report_id=f"{order_id}-{self.remaining[order_id]}",
+                    order_id=order_id,
+                    gateway_id=self.gateway_id,
+                    kind=ExecutionReportKind.FILL,
+                    venue_clock=at,
+                    quantity=quantity,
+                    price=101,
+                    trading_day=at.date(),
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    "policy,resting,last_size,expected",
+    [
+        ("current_book", 0, 1, [("b", 1)]),
+        ("current_book", 6, 3, [("resting", 5), ("resting", 1), ("b", 2)]),
+        ("next_fresh_tick", 0, 1, [("b", 5)]),
+    ],
+)
+@pytest.mark.parametrize("end_s", [3, 4])
+def test_delayed_activation_with_two_receipts_at_one_visible_clock(
+    policy, resting, last_size, expected, end_s
+):
+    at = T + timedelta(seconds=3)
+    end = T + timedelta(seconds=end_s)
+    source = Source(
+        [
+            TickGroup((tick("B", 1, 1, 5, visible=at),)),
+            TickGroup((tick("B", 2, 2, last_size, visible=at),)),
+            TickGroup((tick("B", 4, 3, 0),)),
+        ]
+    )
+    config = CheckedConfig(
+        "tick", policy, "microsecond", T, end, 0 if policy == "current_book" else None
+    )
+    session = CheckedSession(config, source, BookPlugin(at))
+    session.advance(until=T)
+    order = cmd().model_copy(update={"type": "LIMIT", "price": 101})
+    if resting:
+        session.submit(
+            order.model_copy(update={"order_id": "resting", "quantity": resting}), submitted_at=T
+        )
+    session.submit(order, submitted_at=T)
+    session.advance_before(before=at)
+    assert not source.read and not list(session.reports())
+    session.advance(until=end)
+    assert [(r.order_id, r.quantity, r.venue_clock) for r in session.reports()] == [
+        (order_id, quantity, at) for order_id, quantity in expected
+    ]
+    session.advance(until=end)
+    assert not list(session.reports())
+
+
 @pytest.mark.parametrize("policy", ["current_book", "next_fresh_tick"])
 @pytest.mark.parametrize("resolution", ["microsecond", "nanosecond"])
 def test_adjacent_groups_respect_fill_policy(monkeypatch, policy, resolution):
@@ -548,9 +630,7 @@ def test_adjacent_groups_respect_fill_policy(monkeypatch, policy, resolution):
             for seq, at in enumerate((first, second))
         ]
     )
-    plugin = Plugin()
-    plugin.activation_at = lambda order_id: first
-    plugin.match_current = lambda **kwargs: None
+    plugin = BookPlugin(first)
 
     def source_factory():
         return source
@@ -568,6 +648,7 @@ def test_adjacent_groups_respect_fill_policy(monkeypatch, policy, resolution):
     session = open_checked_session(
         "fake", config=config, source_factory=source_factory, plugin_params={}
     )
+    session.advance(until=first)
     session.submit(cmd().model_copy(update={"as_of": first}), submitted_at=first)
     session.advance_before(before=second)
     session.advance(until=first)

@@ -183,13 +183,7 @@ class CheckedSession:
         cast(CurrentBookPlugin, self._plugin).match_current(at=at, eligible=orders)
         self._collect(allowed, at)
 
-    def _activate_through(
-        self,
-        until: datetime,
-        *,
-        inclusive: bool,
-        matched_at_cutoff: frozenset[str] = frozenset(),
-    ) -> None:
+    def _activate_through(self, until: datetime, *, inclusive: bool) -> None:
         while self._activation_queue:
             at = self._activation_queue[0][0]
             if at > until or (at == until and not inclusive):
@@ -197,9 +191,7 @@ class CheckedSession:
             orders: set[str] = set()
             while self._activation_queue and self._activation_queue[0][0] == at:
                 _, _, order_id = heappop(self._activation_queue)
-                if order_id not in self._terminal and (
-                    at != until or order_id not in matched_at_cutoff
-                ):
+                if order_id not in self._terminal:
                     orders.add(order_id)
             self._match_current(at, frozenset(orders))
 
@@ -291,7 +283,6 @@ class CheckedSession:
         self._collect(frozenset(), self._at)
         current = self._config.fill_policy == "current_book"
         group_clock: datetime | None = None
-        matched_at_clock: set[str] = set()
         while (group := self._source.next_group(until=until)) is not None:
             ticks = group.ticks
             if (
@@ -332,12 +323,9 @@ class CheckedSession:
             ):
                 raise GatewayError("closed visible group")
             if current and visible != group_clock:
-                if group_clock is not None:
-                    self._activate_through(
-                        group_clock, inclusive=True, matched_at_cutoff=frozenset(matched_at_clock)
-                    )
+                # Equal-clock activations wait for every receipt at this visibility.
+                # Resting orders consume each group before the new orders see its remainder.
                 self._activate_through(visible, inclusive=False)
-                matched_at_clock.clear()
             group_clock = visible
             latest = {tick.symbol: tick for tick in ticks}
             eligible = frozenset(
@@ -348,18 +336,14 @@ class CheckedSession:
                 and (current or (received > submitted and latest[symbol].event_at > submitted))
                 and (activation := self._plugin.activation_at(order_id)) is not None
                 and submitted <= self._require_clock(activation) <= visible
+                and (not current or activation < visible)
             )
             self._plugin.match_group(group, eligible=eligible)
             self._collect(eligible, visible)
             if current:
                 self._last_visible.update(dict.fromkeys(latest, visible))
-                matched_at_clock.update(eligible)
             self._last_received = received
         if current:
-            if group_clock is not None:
-                self._activate_through(
-                    group_clock, inclusive=True, matched_at_cutoff=frozenset(matched_at_clock)
-                )
             self._activate_through(until, inclusive=True)
         self._at = until
         self._last_cutoff = until

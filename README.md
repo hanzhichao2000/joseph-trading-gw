@@ -277,8 +277,10 @@ within each group.
   later than the group's visible clock, which is the matching clock.
 - `current_book` allows the plugin to use the latest visible snapshot at activation with
   its remaining capacity. Specify `current_book_max_age_ns` as a nonnegative integer.
-  Age is measured from visibility and is inclusive. Snapshots coming into view at the
-  activation clock are installed first. The session validates that a fill at activation
+  Age is measured from visibility and is inclusive. Orders already active before a
+  visibility clock can match each receipt group in order. Orders activating at that
+  clock wait until all its groups have been installed, then use the remaining capacity
+  of the latest snapshot for their symbol. The session validates that a fill at activation
   uses an eligible symbol and clock. The plugin owns price, capacity, trading-day
   eligibility and cancellation of immediate remainders.
 
