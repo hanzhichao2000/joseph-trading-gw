@@ -17,6 +17,14 @@ for report in session.reports():
 The caller supplies the gateway name, construction inputs, command and report handler. The public
 contract is `contracts/trading-gateway-protocol.md` in the public documentation repository.
 
+An opt-in `open_checked_session` Tick profile can declare `resolution="nanosecond"`.
+Both the source factory and discovered plugin must advertise `checked_tick_ns_v1=True`
+before either is invoked. Its window, Tick, submission, activation and report clocks
+must be the exact UTC epoch-nanosecond type from Joseph API. Groups remain keyed by
+receipt. The explicit fill policy determines which same-contract quote is eligible.
+The microsecond profile accepts built-in Python datetime clocks. It rejects datetime
+subclasses at admission and during the session to prevent submicrosecond truncation.
+
 The `joseph-trading-gw-bar` workspace plugin supplies `NaiveBarGateway` for bar-based execution. Each
 session requires one explicit `fill_timing`: `same_close` fills at the order's `as_of` bar close,
 `next_open` holds an order until the next eligible bar, including across a session boundary, and
@@ -253,21 +261,36 @@ An explicit fill timing must survive in both session arguments and effective set
 ### Checked tick sessions
 
 `joseph_trading_gw.checked` provides an optional, bounded tick-session seam. It does not
-change ordinary gateway or Bar sessions. Declare `CheckedConfig` with `mode="tick"`,
-`fill_policy="next_fresh_tick"`, `resolution="microsecond"` and an inclusive window;
-other modes and resolutions fail before opening the source. Both the source and gateway
-factories must declare `checked_tick_v1 = True`, only after they satisfy the complete
-source and plugin protocols in that module. This is a capability assertion, not automatic
-verification of a plugin's matching model.
+change ordinary gateway or Bar sessions. Declare `CheckedConfig` with `mode="tick"`, an
+explicit `fill_policy`, a clock resolution and an inclusive window. Both the source and
+gateway factories must declare `checked_tick_v1 = True`. Exact nanosecond sessions also
+require `checked_tick_ns_v1 = True` from both. Configuration is checked before the source
+opens.
 
 The source owns its cursor and returns immutable whole receipt groups by the requested
 cutoff, without consuming later data. The session sends groups only to the plugin and
-passes eligible order identifiers; it never returns source data to its caller. Each
-matching attempt requires a new same-symbol receipt group and its final same-symbol event
-both strictly later than actual submission. Activation must be at or after submission and
-no later than the group visible time, which is the matching time; it may follow receipt.
-Eligibility uses the last row for each symbol, and the plugin must match using that same
-final symbol snapshot. Tick payload bytes are opaque to the host; an input adapter and its
+passes eligible order identifiers. Eligible orders use the final snapshot for their symbol
+within each group.
+
+- `next_fresh_tick` requires the receipt and the final event clocks for the symbol to be
+  strictly later than actual submission. Activation can follow receipt and must be no
+  later than the group's visible clock, which is the matching clock.
+- `current_book` allows the plugin to use the latest visible snapshot at activation with
+  its remaining capacity. Specify `current_book_max_age_ns` as a nonnegative integer.
+  Age is measured from visibility and is inclusive. Orders already active before a
+  visibility clock can match each receipt group in order. Orders activating at that
+  clock wait until all its groups have been installed, then use the remaining capacity
+  of the latest snapshot for their symbol. The session validates that a fill at activation
+  uses an eligible symbol and clock. The plugin owns price, capacity, trading-day
+  eligibility and cancellation of immediate remainders.
+
+Plugins that opt into selectable modes declare `checked_tick_fill_policies` as a frozen
+set and take `fill_mode` and `current_book_max_age_ns` from the session. A current-book
+plugin also implements `match_current(at=..., eligible=...)`. It can cancel market
+remainders if no eligible book is available. A book's remaining capacity is shared across
+new-group matches and activation-time matches. Polling reports does not replenish it.
+
+Tick payload bytes are opaque to the host; an input adapter and its
 plugin agree on their encoding. Untrusted payloads must never directly determine booked
 fees: fee calculation uses separately trusted execution economics. The plugin preserves
 group matching and supplies synchronous reports through a read-only drain; delayed asynchronous
@@ -280,6 +303,9 @@ and window-end cancellations. A new synchronous cancellation report for the requ
 order must carry that request clock; earlier exact duplicates and independently generated
 reports keep their own clocks. A terminal fill with an unaccounted remainder is rejected
 and stops the session; ordinary partial fills retain their remainder until filled or cancelled.
+A host can call `advance_before(before=...)` to reconcile earlier activation reports
+before invoking a decision for the next clock. This leaves the new clock's receipt
+groups unread.
 A contract failure stops the session. The hosting application still owns
 report reconciliation, rollback, terminal valuation and publication.
 

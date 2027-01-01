@@ -3,15 +3,29 @@
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import wraps
+from heapq import heappop, heappush
+from importlib import import_module
 from itertools import pairwise
 from typing import Any, Concatenate, ParamSpec, Protocol, TypeVar, cast
 
 from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderCommand
 
 from .host import GatewayError, discover_gateways
+
+_EXACT_CLOCK: type[datetime] | None
+try:
+    _EXACT_CLOCK = import_module("joseph_api.clock").EpochNanosecond
+except ImportError:
+    _EXACT_CLOCK = None
+
+
+def _clock_matches(value: datetime, resolution: str) -> bool:
+    if resolution == "nanosecond":
+        return _EXACT_CLOCK is not None and type(value) is _EXACT_CLOCK
+    return resolution == "microsecond" and type(value) is datetime
 
 
 @dataclass(frozen=True)
@@ -21,6 +35,8 @@ class CheckedConfig:
     resolution: str
     window_start: datetime
     window_end: datetime
+    current_book_max_age_ns: int | None = None
+    research_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +81,19 @@ class CheckedPlugin(Protocol):
         ...
 
 
+class CurrentBookPlugin(CheckedPlugin, Protocol):
+    def match_current(self, *, at: datetime, eligible: frozenset[str]) -> None:
+        """Offer activated orders against the remaining budget of the last visible book."""
+        ...
+
+
+def _age_ns(at: datetime, visible: datetime) -> int:
+    if _EXACT_CLOCK is not None and type(at) is _EXACT_CLOCK:
+        return int(cast(Any, at).epoch_ns - cast(Any, visible).epoch_ns)
+    age = at - visible
+    return ((age.days * 86400 + age.seconds) * 1_000_000 + age.microseconds) * 1000
+
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -101,9 +130,18 @@ class CheckedSession:
         self._closed = False
         self._failed = False
         self._last_cutoff: datetime | None = None
+        self._last_visible: dict[str, datetime] = {}
+        self._activation_queue: list[tuple[datetime, int, str]] = []
+
+    def _require_clock(self, value: datetime) -> datetime:
+        if not _clock_matches(value, self._config.resolution):
+            raise GatewayError("checked clock differs from declared resolution")
+        return value
 
     @_stop_on_error
     def submit(self, command: OrderCommand, *, submitted_at: datetime) -> None:
+        self._require_clock(submitted_at)
+        self._require_clock(command.as_of)
         if self._closed or submitted_at != self._at:
             raise GatewayError("submission outside current window")
         if command.quantity is None or command.cash_budget is not None:
@@ -115,6 +153,47 @@ class CheckedSession:
         self._clocks[command.order_id] = submitted_at
         self._remaining[command.order_id] = Decimal(str(command.quantity))
         self._collect(frozenset(), submitted_at)
+        if self._config.fill_policy == "current_book" and command.order_id not in self._terminal:
+            activation = self._activation(command.order_id, submitted_at)
+            if activation == submitted_at:
+                self._match_current(submitted_at, frozenset({command.order_id}))
+            elif activation is not None and activation <= self._config.window_end:
+                heappush(self._activation_queue, (activation, len(self._orders), command.order_id))
+
+    def _activation(self, order_id: str, submitted: datetime) -> datetime | None:
+        at = self._plugin.activation_at(order_id)
+        if at is None:
+            return None
+        self._require_clock(at)
+        if at < submitted:
+            raise GatewayError("activation before submission")
+        return at
+
+    def _match_current(self, at: datetime, orders: frozenset[str]) -> None:
+        if not orders:
+            return
+        max_age = self._config.current_book_max_age_ns
+        assert max_age is not None
+        allowed = frozenset(
+            order_id
+            for order_id in orders
+            if (visible := self._last_visible.get(self._orders[order_id][0])) is not None
+            and 0 <= _age_ns(at, visible) <= max_age
+        )
+        cast(CurrentBookPlugin, self._plugin).match_current(at=at, eligible=orders)
+        self._collect(allowed, at)
+
+    def _activate_through(self, until: datetime, *, inclusive: bool) -> None:
+        while self._activation_queue:
+            at = self._activation_queue[0][0]
+            if at > until or (at == until and not inclusive):
+                break
+            orders: set[str] = set()
+            while self._activation_queue and self._activation_queue[0][0] == at:
+                _, _, order_id = heappop(self._activation_queue)
+                if order_id not in self._terminal:
+                    orders.add(order_id)
+            self._match_current(at, frozenset(orders))
 
     @_stop_on_error
     def cancel(self, order_id: str) -> None:
@@ -135,6 +214,7 @@ class CheckedSession:
     ) -> set[str]:
         new_cancellations: set[str] = set()
         for report in self._plugin.drain_reports():
+            self._require_clock(report.venue_clock)
             if report.order_id not in self._orders or report.gateway_id != self._plugin.gateway_id:
                 raise GatewayError("unknown order or foreign gateway report")
             if report.venue_clock > until or report.venue_clock > self._config.window_end:
@@ -156,7 +236,11 @@ class CheckedSession:
                 if report.order_id in self._terminal:
                     raise GatewayError("new fill after terminal report")
                 if report.order_id not in eligible or report.venue_clock != until:
-                    raise GatewayError("fill without fresh eligible quote")
+                    raise GatewayError(
+                        "fill without eligible quote at the checked clock"
+                        if self._config.fill_policy == "current_book"
+                        else "fill without fresh eligible quote"
+                    )
                 assert report.quantity is not None
                 remaining = self._remaining[report.order_id] - Decimal(str(report.quantity))
                 if remaining < 0:
@@ -177,10 +261,28 @@ class CheckedSession:
         return new_cancellations
 
     @_stop_on_error
+    def advance_before(self, *, before: datetime) -> None:
+        """Publish earlier activity without making any quote at the given clock eligible."""
+        self._require_clock(before)
+        if self._closed or not self._at <= before <= self._config.window_end:
+            raise GatewayError("advance outside current window")
+        if before == self._at:
+            return
+        if _EXACT_CLOCK is not None and type(before) is _EXACT_CLOCK:
+            cutoff = cast(Any, _EXACT_CLOCK)(cast(Any, before).epoch_ns - 1)
+        else:
+            cutoff = before - timedelta(microseconds=1)
+        if cutoff > self._at:
+            self.advance(until=cutoff)
+
+    @_stop_on_error
     def advance(self, *, until: datetime) -> None:
+        self._require_clock(until)
         if self._closed or not self._at <= until <= self._config.window_end:
             raise GatewayError("advance outside current window")
         self._collect(frozenset(), self._at)
+        current = self._config.fill_policy == "current_book"
+        group_clock: datetime | None = None
         while (group := self._source.next_group(until=until)) is not None:
             ticks = group.ticks
             if (
@@ -189,10 +291,19 @@ class CheckedSession:
                 or any(not isinstance(t, Tick) or not isinstance(t.payload, bytes) for t in ticks)
             ):
                 raise GatewayError("invalid tick group")
+            for tick in ticks:
+                for clock in (tick.event_at, tick.received_at, tick.available_at, tick.visible_at):
+                    self._require_clock(clock)
             received = ticks[0].received_at
             visible = ticks[0].visible_at
             if (
-                received < self._config.window_start
+                (
+                    received < self._config.window_start
+                    and (
+                        self._config.research_mode != "im-b"
+                        or any(t.event_at < self._config.window_start for t in ticks)
+                    )
+                )
                 or visible > until
                 or (self._last_received is not None and received <= self._last_received)
                 or any(
@@ -205,24 +316,35 @@ class CheckedSession:
                 or any(a.sequence >= b.sequence for a, b in pairwise(ticks))
             ):
                 raise GatewayError("invalid, late or split tick group")
-            if visible < self._at or (
-                self._last_cutoff is not None and visible <= self._last_cutoff
+            if (
+                visible < self._at
+                or (group_clock is not None and visible < group_clock)
+                or (self._last_cutoff is not None and visible <= self._last_cutoff)
             ):
                 raise GatewayError("closed visible group")
+            if current and visible != group_clock:
+                # Equal-clock activations wait for every receipt at this visibility.
+                # Resting orders consume each group before the new orders see its remainder.
+                self._activate_through(visible, inclusive=False)
+            group_clock = visible
             latest = {tick.symbol: tick for tick in ticks}
             eligible = frozenset(
                 order_id
                 for order_id, (symbol, submitted) in self._orders.items()
                 if order_id not in self._terminal
                 and symbol in latest
-                and received > submitted
-                and latest[symbol].event_at > submitted
+                and (current or (received > submitted and latest[symbol].event_at > submitted))
                 and (activation := self._plugin.activation_at(order_id)) is not None
-                and submitted <= activation <= visible
+                and submitted <= self._require_clock(activation) <= visible
+                and (not current or activation < visible)
             )
             self._plugin.match_group(group, eligible=eligible)
             self._collect(eligible, visible)
+            if current:
+                self._last_visible.update(dict.fromkeys(latest, visible))
             self._last_received = received
+        if current:
+            self._activate_through(until, inclusive=True)
         self._at = until
         self._last_cutoff = until
 
@@ -270,11 +392,20 @@ def open_checked_session(
     """Admit capabilities before calling either source or plugin factory."""
     if (
         config.mode != "tick"
-        or config.fill_policy != "next_fresh_tick"
-        or config.resolution != "microsecond"
+        or config.research_mode not in (None, "im-b")
+        or config.fill_policy not in ("current_book", "next_fresh_tick")
+        or config.resolution not in ("microsecond", "nanosecond")
+        or not _clock_matches(config.window_start, config.resolution)
+        or not _clock_matches(config.window_end, config.resolution)
         or config.window_start > config.window_end
     ):
         raise GatewayError("unsupported checked session configuration")
+    age = config.current_book_max_age_ns
+    if config.fill_policy == "current_book":
+        if type(age) is not int or age < 0:
+            raise GatewayError("current-book fill requires a nonnegative maximum book age in ns")
+    elif age is not None:
+        raise GatewayError("maximum book age is only supported for current-book fill")
     factory = discover_gateways().get(name)
     if factory is None:
         raise GatewayError("unknown gateway")
@@ -283,7 +414,22 @@ def open_checked_session(
         or getattr(source_factory, "checked_tick_v1", False) is not True
     ):
         raise GatewayError("checked tick capability is unsupported")
-    plugin = factory(**dict(plugin_params))
+    if config.resolution == "nanosecond" and any(
+        getattr(participant, "checked_tick_ns_v1", False) is not True
+        for participant in (factory, source_factory)
+    ):
+        raise GatewayError("nanosecond checked tick capability is unsupported")
+    params = dict(plugin_params)
+    policies = getattr(factory, "checked_tick_fill_policies", None)
+    if policies is not None:
+        if not isinstance(policies, frozenset) or config.fill_policy not in policies:
+            raise GatewayError("checked fill policy is unsupported")
+        if {"fill_mode", "current_book_max_age_ns"} & params.keys():
+            raise GatewayError("checked fill parameters must come from the session configuration")
+        params.update(fill_mode=config.fill_policy, current_book_max_age_ns=age)
+    elif config.fill_policy != "next_fresh_tick":
+        raise GatewayError("checked fill policy is unsupported")
+    plugin = factory(**params)
     if plugin.gateway_id != name:
         raise GatewayError("foreign gateway identity")
     if not all(
@@ -297,5 +443,9 @@ def open_checked_session(
         )
     ):
         raise GatewayError("invalid checked plugin")
+    if config.fill_policy == "current_book" and not callable(
+        getattr(plugin, "match_current", None)
+    ):
+        raise GatewayError("current-book matching is unavailable")
     source = source_factory()
     return CheckedSession(config, source, cast(CheckedPlugin, plugin))

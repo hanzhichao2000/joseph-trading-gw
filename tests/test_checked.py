@@ -10,6 +10,7 @@ from joseph_api.execution import ExecutionReport, ExecutionReportKind, OrderComm
 
 from joseph_trading_gw.checked import (
     CheckedConfig,
+    CheckedSession,
     Tick,
     TickGroup,
     open_checked_session,
@@ -508,3 +509,153 @@ def test_window_skips_order_terminated_by_earlier_cancellation(monkeypatch):
     session.finish()
     assert [c[1] for c in plugin.calls if c[0] == "cancel"] == ["a", "c"]
     assert [r.order_id for r in session.reports()] == ["a", "b", "c"]
+
+
+def test_foreign_clock_rejected_before_source_open_and_matching(monkeypatch):
+    class ForeignClock(datetime):
+        nanosecond = 789
+
+    foreign = ForeignClock(2026, 1, 1, 10)
+    monkeypatch.setattr(
+        "joseph_trading_gw.checked.discover_gateways", lambda: pytest.fail("discovery")
+    )
+    with pytest.raises(GatewayError, match="configuration"):
+        open_checked_session(
+            "fake",
+            config=CheckedConfig("tick", "next_fresh_tick", "microsecond", foreign, T),
+            source_factory=lambda: pytest.fail("source opened"),
+            plugin_params={},
+        )
+    group = TickGroup((Tick("B", foreign, T, T, T, 1, b"1"),))
+    session, _, plugin = make(monkeypatch, [group])
+    with pytest.raises(GatewayError, match="resolution"):
+        session.advance(until=T)
+    assert plugin.calls == []
+
+
+class BookPlugin(Plugin):
+    def __init__(self, activation):
+        super().__init__()
+        self.activation = activation
+        self.remaining = {}
+        self.size = 0
+
+    def activation_at(self, order_id):
+        return T if order_id == "resting" else self.activation
+
+    def submit_checked(self, command, *, submitted_at):
+        self.remaining[command.order_id] = command.quantity
+
+    def match_group(self, group, *, eligible):
+        last = group.ticks[-1]
+        self.size = int(last.payload)
+        self.match_current(at=last.visible_at, eligible=eligible)
+
+    def match_current(self, *, at, eligible):
+        for order_id in self.remaining:
+            if order_id not in eligible or not self.size:
+                continue
+            quantity = min(self.remaining[order_id], self.size)
+            self.remaining[order_id] -= quantity
+            self.size -= quantity
+            self.pending.append(
+                ExecutionReport(
+                    report_id=f"{order_id}-{self.remaining[order_id]}",
+                    order_id=order_id,
+                    gateway_id=self.gateway_id,
+                    kind=ExecutionReportKind.FILL,
+                    venue_clock=at,
+                    quantity=quantity,
+                    price=101,
+                    trading_day=at.date(),
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    "policy,resting,last_size,expected",
+    [
+        ("current_book", 0, 1, [("b", 1)]),
+        ("current_book", 6, 3, [("resting", 5), ("resting", 1), ("b", 2)]),
+        ("next_fresh_tick", 0, 1, [("b", 5)]),
+    ],
+)
+@pytest.mark.parametrize("end_s", [3, 4])
+def test_delayed_activation_with_two_receipts_at_one_visible_clock(
+    policy, resting, last_size, expected, end_s
+):
+    at = T + timedelta(seconds=3)
+    end = T + timedelta(seconds=end_s)
+    source = Source(
+        [
+            TickGroup((tick("B", 1, 1, 5, visible=at),)),
+            TickGroup((tick("B", 2, 2, last_size, visible=at),)),
+            TickGroup((tick("B", 4, 3, 0),)),
+        ]
+    )
+    config = CheckedConfig(
+        "tick", policy, "microsecond", T, end, 0 if policy == "current_book" else None
+    )
+    session = CheckedSession(config, source, BookPlugin(at))
+    session.advance(until=T)
+    order = cmd().model_copy(update={"type": "LIMIT", "price": 101})
+    if resting:
+        session.submit(
+            order.model_copy(update={"order_id": "resting", "quantity": resting}), submitted_at=T
+        )
+    session.submit(order, submitted_at=T)
+    session.advance_before(before=at)
+    assert not source.read and not list(session.reports())
+    session.advance(until=end)
+    assert [(r.order_id, r.quantity, r.venue_clock) for r in session.reports()] == [
+        (order_id, quantity, at) for order_id, quantity in expected
+    ]
+    session.advance(until=end)
+    assert not list(session.reports())
+
+
+@pytest.mark.parametrize("policy", ["current_book", "next_fresh_tick"])
+@pytest.mark.parametrize("resolution", ["microsecond", "nanosecond"])
+def test_adjacent_groups_respect_fill_policy(monkeypatch, policy, resolution):
+    if resolution == "nanosecond":
+        exact = pytest.importorskip("joseph_api.clock").EpochNanosecond
+        first = exact.parse("2026-01-01T10:00:00.123456789Z")
+        second = exact(first.epoch_ns + 1)
+    else:
+        first = T.replace(microsecond=123456)
+        second = first + timedelta(microseconds=1)
+    source = Source(
+        [
+            TickGroup((Tick("B", at, at, at, at, seq, b"1"),))
+            for seq, at in enumerate((first, second))
+        ]
+    )
+    plugin = BookPlugin(first)
+
+    def source_factory():
+        return source
+
+    def factory(**kwargs):
+        return plugin
+
+    source_factory.checked_tick_v1 = factory.checked_tick_v1 = True
+    source_factory.checked_tick_ns_v1 = factory.checked_tick_ns_v1 = True
+    factory.checked_tick_fill_policies = frozenset({"next_fresh_tick", "current_book"})
+    monkeypatch.setattr("joseph_trading_gw.checked.discover_gateways", lambda: {"fake": factory})
+    config = CheckedConfig(
+        "tick", policy, resolution, first, second, 0 if policy == "current_book" else None
+    )
+    session = open_checked_session(
+        "fake", config=config, source_factory=source_factory, plugin_params={}
+    )
+    session.advance(until=first)
+    session.submit(cmd().model_copy(update={"as_of": first}), submitted_at=first)
+    session.advance_before(before=second)
+    session.advance(until=first)
+    assert [r.venue_clock for r in session.reports()] == (
+        [first] if policy == "current_book" else []
+    )
+    assert len(source.read) == 1
+    session.advance(until=second)
+    assert [r.venue_clock for r in session.reports()] == [second]
+    assert len(source.read) == 2
