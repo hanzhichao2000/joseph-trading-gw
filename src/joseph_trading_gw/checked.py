@@ -25,7 +25,7 @@ except ImportError:
 def _clock_matches(value: datetime, resolution: str) -> bool:
     if resolution == "nanosecond":
         return _EXACT_CLOCK is not None and type(value) is _EXACT_CLOCK
-    return isinstance(value, datetime) and type(value) is not _EXACT_CLOCK
+    return resolution == "microsecond" and type(value) is datetime
 
 
 @dataclass(frozen=True)

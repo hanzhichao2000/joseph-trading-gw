@@ -22,7 +22,8 @@ Both the source factory and discovered plugin must advertise `checked_tick_ns_v1
 before either is invoked. Its window, Tick, submission, activation and report clocks
 must be the exact UTC epoch-nanosecond type from Joseph API. Groups remain keyed by
 receipt. The explicit fill policy determines which same-contract quote is eligible.
-The existing microsecond profile continues to accept datetime clocks.
+The microsecond profile accepts built-in Python datetime clocks. It rejects datetime
+subclasses at admission and during the session to prevent submicrosecond truncation.
 
 The `joseph-trading-gw-bar` workspace plugin supplies `NaiveBarGateway` for bar-based execution. Each
 session requires one explicit `fill_timing`: `same_close` fills at the order's `as_of` bar close,

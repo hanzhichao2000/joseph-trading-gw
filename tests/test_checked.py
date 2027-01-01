@@ -508,3 +508,73 @@ def test_window_skips_order_terminated_by_earlier_cancellation(monkeypatch):
     session.finish()
     assert [c[1] for c in plugin.calls if c[0] == "cancel"] == ["a", "c"]
     assert [r.order_id for r in session.reports()] == ["a", "b", "c"]
+
+
+def test_foreign_clock_rejected_before_source_open_and_matching(monkeypatch):
+    class ForeignClock(datetime):
+        nanosecond = 789
+
+    foreign = ForeignClock(2026, 1, 1, 10)
+    monkeypatch.setattr(
+        "joseph_trading_gw.checked.discover_gateways", lambda: pytest.fail("discovery")
+    )
+    with pytest.raises(GatewayError, match="configuration"):
+        open_checked_session(
+            "fake",
+            config=CheckedConfig("tick", "next_fresh_tick", "microsecond", foreign, T),
+            source_factory=lambda: pytest.fail("source opened"),
+            plugin_params={},
+        )
+    group = TickGroup((Tick("B", foreign, T, T, T, 1, b"1"),))
+    session, _, plugin = make(monkeypatch, [group])
+    with pytest.raises(GatewayError, match="resolution"):
+        session.advance(until=T)
+    assert plugin.calls == []
+
+
+@pytest.mark.parametrize("policy", ["current_book", "next_fresh_tick"])
+@pytest.mark.parametrize("resolution", ["microsecond", "nanosecond"])
+def test_adjacent_groups_respect_fill_policy(monkeypatch, policy, resolution):
+    if resolution == "nanosecond":
+        exact = pytest.importorskip("joseph_api.clock").EpochNanosecond
+        first = exact.parse("2026-01-01T10:00:00.123456789Z")
+        second = exact(first.epoch_ns + 1)
+    else:
+        first = T.replace(microsecond=123456)
+        second = first + timedelta(microseconds=1)
+    source = Source(
+        [
+            TickGroup((Tick("B", at, at, at, at, seq, b"1"),))
+            for seq, at in enumerate((first, second))
+        ]
+    )
+    plugin = Plugin()
+    plugin.activation_at = lambda order_id: first
+    plugin.match_current = lambda **kwargs: None
+
+    def source_factory():
+        return source
+
+    def factory(**kwargs):
+        return plugin
+
+    source_factory.checked_tick_v1 = factory.checked_tick_v1 = True
+    source_factory.checked_tick_ns_v1 = factory.checked_tick_ns_v1 = True
+    factory.checked_tick_fill_policies = frozenset({"next_fresh_tick", "current_book"})
+    monkeypatch.setattr("joseph_trading_gw.checked.discover_gateways", lambda: {"fake": factory})
+    config = CheckedConfig(
+        "tick", policy, resolution, first, second, 0 if policy == "current_book" else None
+    )
+    session = open_checked_session(
+        "fake", config=config, source_factory=source_factory, plugin_params={}
+    )
+    session.submit(cmd().model_copy(update={"as_of": first}), submitted_at=first)
+    session.advance_before(before=second)
+    session.advance(until=first)
+    assert [r.venue_clock for r in session.reports()] == (
+        [first] if policy == "current_book" else []
+    )
+    assert len(source.read) == 1
+    session.advance(until=second)
+    assert [r.venue_clock for r in session.reports()] == [second]
+    assert len(source.read) == 2
